@@ -8,12 +8,6 @@
 
 static const char hex_digits[] = "0123456789abcdef";
 
-static void clear_bytes(uint8_t *buffer, size_t capacity) {
-    for (size_t i = 0; i < capacity; i++) {
-        buffer[i] = 0;
-    }
-}
-
 static int text_equal(const char *left, const char *right) {
     while (*left != '\0' && *right != '\0' && *left == *right) {
         left++;
@@ -33,10 +27,45 @@ static void append_hex_u64(char *line, size_t *position, uint64_t value) {
     }
 }
 
+static void print_hex_line(uint64_t offset, const uint8_t *bytes, size_t count) {
+    char line[96];
+    size_t position = 0;
+
+    append_hex_u64(line, &position, offset);
+    line[position++] = ' ';
+    line[position++] = ' ';
+
+    for (size_t i = 0; i < HEXDUMP_BYTES_PER_LINE; i++) {
+        if (i < count) {
+            append_hex_byte(line, &position, bytes[i]);
+        } else {
+            line[position++] = ' ';
+            line[position++] = ' ';
+        }
+        line[position++] = ' ';
+    }
+
+    line[position++] = '|';
+    for (size_t i = 0; i < count; i++) {
+        uint8_t value = bytes[i];
+        line[position++] = (value >= 32 && value <= 126) ? (char)value : '.';
+    }
+    line[position++] = '|';
+    line[position] = '\0';
+    puts(line);
+}
+
 static int dump_file(const char *path) {
     fs_t file_stat;
     memset(&file_stat, 0, sizeof(file_stat));
-    if (fs_stat(path, &file_stat) != 0) {
+    int stat_rc = fs_stat(path, &file_stat);
+
+    printf("dbg: stat_rc=%d is_dir=%llu size=%llu\n",
+           stat_rc,
+           (unsigned long long)file_stat.is_dir,
+           (unsigned long long)file_stat.size);
+
+    if (stat_rc != 0) {
         printf("hexdump: unable to access %s\n", path);
         return 1;
     }
@@ -51,81 +80,53 @@ static int dump_file(const char *path) {
         return 1;
     }
 
-    printf("Hex dump of %s (%llu bytes)\n",
-           path,
-           (unsigned long long)file_stat.size);
+    printf("Hex dump of %s\n", path);
 
     uint64_t offset = 0;
-    while (offset < file_stat.size) {
+    uint64_t total_dumped = 0;
+
+    for (;;) {
         uint8_t bytes[HEXDUMP_BYTES_PER_LINE];
-        clear_bytes(bytes, sizeof(bytes));
+        memset(bytes, 0, sizeof(bytes));
 
-        uint64_t amount = file_stat.size - offset;
-        if (amount > sizeof(bytes)) {
-            amount = sizeof(bytes);
+        size_t bytes_read = fread(bytes, 1, HEXDUMP_BYTES_PER_LINE, fp);
+        if (bytes_read > 0) {
+            print_hex_line(offset, bytes, bytes_read);
+            offset += (uint64_t)bytes_read;
+            total_dumped += (uint64_t)bytes_read;
         }
 
-        if (fseek(fp, (long)offset, SEEK_SET) != 0) {
-            puts("hexdump: unable to seek in file");
-            fclose(fp);
-            return 1;
-        }
-
-        size_t bytes_read = fread(bytes, 1, (size_t)amount, fp);
-        if ((uint64_t)bytes_read != amount) {
-            puts("hexdump: unable to read the complete file");
-            fclose(fp);
-            return 1;
-        }
-
-        char line[96];
-        size_t position = 0;
-        append_hex_u64(line, &position, offset);
-        line[position++] = ' ';
-        line[position++] = ' ';
-
-        for (uint64_t i = 0; i < HEXDUMP_BYTES_PER_LINE; i++) {
-            if (i < amount) {
-                append_hex_byte(line, &position, bytes[i]);
-            } else {
-                line[position++] = ' ';
-                line[position++] = ' ';
+        if (bytes_read < HEXDUMP_BYTES_PER_LINE) {
+            if (ferror(fp)) {
+                printf("hexdump: read error at offset %llu\n",
+                       (unsigned long long)offset);
+                fclose(fp);
+                return 1;
             }
-            line[position++] = ' ';
+            break;
         }
-
-        line[position++] = '|';
-        for (uint64_t i = 0; i < amount; i++) {
-            uint8_t value = bytes[i];
-            line[position++] =
-                value >= 32 && value <= 126 ? (char)value : '.';
-        }
-        line[position++] = '|';
-        line[position] = '\0';
-        puts(line);
-
-        offset += amount;
     }
 
+    printf("Total bytes: %llu\n", (unsigned long long)total_dumped);
     fclose(fp);
     return 0;
 }
 
 void _start(int argc, char **argv) {
-    if (argc >= 2 && argv != NULL && argv[1] != NULL) {
-        if (text_equal(argv[1], "--help")) {
-            puts("Usage: hexdump <file>");
-            exit();
-        }
-        if (text_equal(argv[1], "--version")) {
-            puts("WindogeOS hexdump 1.0");
-            exit();
-        }
+    if (argc < 2 || argv == NULL || argv[1] == NULL || argv[1][0] == '\0') {
+        puts("Usage: hexdump <file>");
+        exit();
+        return;
     }
 
-    if (argc < 2 || argv == NULL || argv[1] == NULL ||
-        argv[1][0] == '\0') {
+    if (text_equal(argv[1], "--help")) {
         puts("Usage: hexdump <file>");
+        exit();
+        return;
+    }
+
+    if (text_equal(argv[1], "--version")) {
+        puts("WindogeOS hexdump 1.0");
         exit();
         return;
     }
