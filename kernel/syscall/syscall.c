@@ -4,6 +4,7 @@
 #include <syscalls.h>
 #include <bool.h>
 #include <io.h>
+#include <limine.h>
 
 #define MSR_IA32_EFER            0xC0000080
 #define MSR_IA32_STAR            0xC0000081
@@ -34,6 +35,13 @@
 #define MAX_ARG_LEN              256
 #define NESTED_SYSCALL_SLICE     16384ULL
 
+#ifndef DOGE_GET_CPU_NAME
+#define DOGE_GET_CPU_NAME        9
+#endif
+#ifndef DOGE_GET_RAM
+#define DOGE_GET_RAM             10
+#endif
+
 #ifndef ERR_UNKNOWN_SYSCALL
 #define ERR_UNKNOWN_SYSCALL      ((uint64_t)-1)
 #endif
@@ -46,6 +54,8 @@
 #ifndef ERR_INVAL
 #define ERR_INVAL                ((uint64_t)-4)
 #endif
+
+extern volatile struct limine_memmap_request memmap_request;
 
 typedef struct {
     uint64_t size;
@@ -111,6 +121,8 @@ static inline void refresh_kernel_gs_base(void) {
     wrmsr(MSR_IA32_KERNEL_GS_BASE, gs_base);
 }
 
+static int last_exit_code = 0;
+
 static bool is_valid_user_ptr(const void *ptr, size_t len) {
     uintptr_t addr = (uintptr_t)ptr;
     if (addr == 0 || addr >= USER_LIMIT) return false;
@@ -168,11 +180,125 @@ static inline bool arch_rdrand64(uint64_t *out) {
     return true;
 }
 
+static bool get_cpu_brand_string(char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return false;
+    out[0] = '\0';
+
+    uint32_t max_ext = 0, ebx = 0, ecx = 0, edx = 0;
+    __asm__ volatile (
+        "cpuid"
+        : "=a"(max_ext), "=b"(ebx), "=c"(ecx), "=d"(edx)
+        : "a"(0x80000000U), "c"(0)
+    );
+    (void)ebx;
+    (void)ecx;
+    (void)edx;
+
+    if (max_ext < 0x80000004U) {
+        strncpy(out, "Unknown x86_64 CPU", out_cap - 1);
+        out[out_cap - 1] = '\0';
+        return true;
+    }
+
+    uint32_t raw[12];
+    uint32_t leaves[3] = { 0x80000002U, 0x80000003U, 0x80000004U };
+
+    for (int i = 0; i < 3; i++) {
+        uint32_t a = 0, b = 0, c = 0, d = 0;
+        __asm__ volatile (
+            "cpuid"
+            : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+            : "a"(leaves[i]), "c"(0)
+        );
+        raw[i * 4 + 0] = a;
+        raw[i * 4 + 1] = b;
+        raw[i * 4 + 2] = c;
+        raw[i * 4 + 3] = d;
+    }
+
+    char brand[49];
+    memcpy(brand, raw, 48);
+    brand[48] = '\0';
+
+    const char *p = brand;
+    while (*p == ' ') {
+        p++;
+    }
+
+    size_t len = strlen(p);
+    while (len > 0 && p[len - 1] == ' ') {
+        len--;
+    }
+
+    if (len >= out_cap) {
+        len = out_cap - 1;
+    }
+    memcpy(out, p, len);
+    out[len] = '\0';
+    return true;
+}
+
+static bool query_limine_ram_bytes(uint64_t *out_total_bytes, uint64_t *out_usable_bytes) {
+    struct limine_memmap_response *resp = memmap_request.response;
+    if (!resp || resp->entries == NULL || resp->entry_count == 0) {
+        return false;
+    }
+
+    uint64_t total = 0;
+    uint64_t usable = 0;
+
+    for (uint64_t i = 0; i < resp->entry_count; i++) {
+        struct limine_memmap_entry *entry = resp->entries[i];
+        if (!entry) continue;
+
+        switch (entry->type) {
+            case LIMINE_MEMMAP_USABLE:
+                usable += entry->length;
+                total += entry->length;
+                break;
+            case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE:
+            case LIMINE_MEMMAP_FRAMEBUFFER:
+            case LIMINE_MEMMAP_ACPI_RECLAIMABLE:
+            case LIMINE_MEMMAP_ACPI_NVS:
+            case LIMINE_MEMMAP_RESERVED:
+                total += entry->length;
+                break;
+            case LIMINE_MEMMAP_BAD_MEMORY:
+            default:
+                break;
+        }
+    }
+
+    if (out_total_bytes) *out_total_bytes = total;
+    if (out_usable_bytes) *out_usable_bytes = usable;
+    return true;
+}
+
 static inline void reset_syscall_run_state(void) {
     heap_pointer = USER_START;
     bsp_cpu_data.kernel_rsp = (uint64_t)&syscall_stack[sizeof(syscall_stack)];
     bsp_cpu_data.user_rsp_scratch = 0;
     refresh_kernel_gs_base();
+}
+
+__attribute__((noreturn))
+static void process_exit(uint64_t raw_status, const char *tag) {
+    int exit_code = (int)(int64_t)raw_status;
+    last_exit_code = exit_code;
+
+    sprintf("[%s] exiting with code %d (0x%llx)\n",
+            tag, exit_code, (unsigned long long)raw_status);
+
+    cleanup_pages();
+    reset_syscall_run_state();
+
+    if (kernel_program_launcher_rsp == 0) {
+        sprintf("[%s] ERROR: kernel_program_launcher_rsp is NULL\n", tag);
+        halt();
+    }
+
+    syscall_exit_to_launcher();
+    __builtin_unreachable();
 }
 
 static inline uint64_t handle_text(registers_t *regs) {
@@ -295,15 +421,7 @@ static inline uint64_t handle_doge(registers_t *regs) {
 
     switch (op) {
         case DOGE_EXIT: {
-            sprintf("[SYSCALL] exiting\n");
-            cleanup_pages();
-            reset_syscall_run_state();
-            heap_pointer = USER_START;
-            if (kernel_program_launcher_rsp == 0) {
-                sprintf("[SYSCALL] ERROR: kernel_program_launcher_rsp is NULL\n");
-                halt();
-            }
-            syscall_exit_to_launcher();
+            process_exit(regs->rsi, "DOGE_EXIT");
             return 0;
         }
 
@@ -370,6 +488,50 @@ static inline uint64_t handle_doge(registers_t *regs) {
         case DOGE_SHUTDOWN: {
             shutdown();
             return 0;
+        }
+
+        case DOGE_GET_CPU_NAME: {
+            char *user_buf = (char *)regs->rsi;
+            size_t buf_size = (size_t)regs->rdx;
+
+            if (!user_buf || buf_size == 0 || !is_valid_user_ptr(user_buf, buf_size)) {
+                return ERR_BAD_PTR;
+            }
+
+            char cpu_name[64];
+            if (!get_cpu_brand_string(cpu_name, sizeof(cpu_name))) {
+                return ERR_INVAL;
+            }
+
+            size_t len = strlen(cpu_name);
+            if (len + 1 > buf_size) {
+                return ERR_INVAL;
+            }
+
+            if (!copy_to_user(user_buf, cpu_name, len + 1)) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)len;
+        }
+
+        case DOGE_GET_RAM: {
+            uint64_t total_bytes = 0;
+            uint64_t usable_bytes = 0;
+            if (!query_limine_ram_bytes(&total_bytes, &usable_bytes)) {
+                return ERR_INVAL;
+            }
+
+            if (regs->rsi != 0) {
+                uint64_t *user_usable = (uint64_t *)regs->rsi;
+                if (!is_valid_user_ptr(user_usable, sizeof(uint64_t))) {
+                    return ERR_BAD_PTR;
+                }
+                if (!copy_to_user(user_usable, &usable_bytes, sizeof(usable_bytes))) {
+                    return ERR_BAD_PTR;
+                }
+            }
+
+            return total_bytes;
         }
 
         default: {

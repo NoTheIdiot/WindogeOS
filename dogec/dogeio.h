@@ -212,6 +212,25 @@ static inline int64_t get_time_str(char *buf, uint64_t size) {
     return (int64_t)res;
 }
 
+static inline int64_t get_cpu_name(char *buf, uint64_t size) {
+    if (!buf || size == 0) return -1;
+    uint64_t res = root_doge(DOGE_GET_CPU_NAME, buf, size);
+    if (doge_is_err(res)) return -1;
+    return (int64_t)res;
+}
+
+static inline uint64_t get_ram_bytes(uint64_t *usable_out) {
+    uint64_t res = root_doge(DOGE_GET_RAM, usable_out);
+    if (doge_is_err(res)) return 0;
+    return res;
+}
+
+static inline uint64_t get_usable_ram_bytes(void) {
+    uint64_t usable = 0;
+    (void)get_ram_bytes(&usable);
+    return usable;
+}
+
 static inline void beep(uint64_t hz, uint64_t time) {
     root_doge(DOGE_BEEP, hz, time);
 }
@@ -298,7 +317,7 @@ static inline int64_t exec_prog(const char *filename, uint64_t file_size) {
 }
 
 static inline void proc_exit_now(void) {
-    root_proc(PROC_EXIT);
+    root_proc(DOGE_EXIT);
 }
 
 static inline int fs_list(const char *path, fs_t *out, int max_entries) {

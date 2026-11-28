@@ -21,7 +21,7 @@ hdd_size_mib = 6
 BOOT_PARTITION_SIZE_MIB = 1
 
 qemu_config = {
-    "memory": "5M",
+    "memory": "6M",
     "machine": [],
     "cpu": [],
     "devices": [

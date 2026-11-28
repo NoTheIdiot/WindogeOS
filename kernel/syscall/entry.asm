@@ -155,11 +155,10 @@ syscall_exit_to_launcher:
     jmp .no_launcher_frame
 
 syscall_entry:
-    ; Save user RSP in [rel bsp_cpu_data + 8] via rax without touching user stack
+    swapgs
+    
     mov [rel bsp_cpu_data + 8], rsp
     mov rsp, [rel bsp_cpu_data + 0]
-
-    swapgs
 
     push qword [rel bsp_cpu_data + 8]
     push rcx
@@ -178,8 +177,6 @@ syscall_entry:
     push rdx
     push rbx
     push rax
-
-    sti
 
     mov rdi, rsp
     call syscall_handler
@@ -206,5 +203,4 @@ syscall_entry:
     pop rsp
 
     swapgs
-
     o64 sysret

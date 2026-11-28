@@ -26,14 +26,16 @@ enum {
 };
 
 enum {
-    DOGE_EXIT     = 0x01,
-    DOGE_SLEEP    = 0x02,
-    DOGE_UPTIME   = 0x03,
-    DOGE_GET_TIME = 0x04,
-    DOGE_BEEP     = 0x05,
-    DOGE_RAND     = 0x06,
-    DOGE_REBOOT   = 0x07,
-    DOGE_SHUTDOWN = 0x08
+    DOGE_EXIT         = 0x01,
+    DOGE_SLEEP        = 0x02,
+    DOGE_UPTIME       = 0x03,
+    DOGE_GET_TIME     = 0x04,
+    DOGE_BEEP         = 0x05,
+    DOGE_RAND         = 0x06,
+    DOGE_REBOOT       = 0x07,
+    DOGE_SHUTDOWN     = 0x08,
+    DOGE_GET_CPU_NAME = 0x09,
+    DOGE_GET_RAM      = 0x0A
 };
 
 enum {
@@ -394,6 +396,23 @@ static inline uint64_t root_doge(uint32_t opcode, ...) {
 
         case DOGE_SHUTDOWN: {
             ret = syscall_1(DOGE, DOGE_SHUTDOWN);
+            break;
+        }
+
+        case DOGE_GET_CPU_NAME: {
+            char *buf = va_arg(args, char *);
+            uint64_t size = va_arg(args, uint64_t);
+            ret = syscall_3(DOGE, DOGE_GET_CPU_NAME, (uint64_t)buf, size);
+            break;
+        }
+
+        case DOGE_GET_RAM: {
+            uint64_t *usable_out = va_arg(args, uint64_t *);
+            if (usable_out) {
+                ret = syscall_2(DOGE, DOGE_GET_RAM, (uint64_t)usable_out);
+            } else {
+                ret = syscall_1(DOGE, DOGE_GET_RAM);
+            }
             break;
         }
 
