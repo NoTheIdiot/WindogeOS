@@ -10,7 +10,7 @@ not unix
 Most x86_64 CPUs will work. Intel Atoms, early Pentiums (2000-2010), and Core 2 Duos are well tested
 and very compatible.
 
-Literally just 6MB of SSD and 3MB of RAM
+Literally just 6MB of SSD and 4-5MB of RAM (i forgot to change readme lol)
 
 ## Updates
 To see updates, read commits and release descriptions.
