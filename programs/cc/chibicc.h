@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../dogec/stdint.h"
 #include "../../dogec/stddef.h"
+#include "../../dogec/bool.h"
 
 #define MAX(x, y) ((x) < (y) ? (y) : (x))
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
