@@ -24,6 +24,7 @@ isr_stub_%1:
     jmp isr_common_stub
 %endmacro
 
+; CPU exceptions 0..31
 ISR_NOERRCODE 0
 ISR_NOERRCODE 1
 ISR_NOERRCODE 2
@@ -46,18 +47,21 @@ ISR_NOERRCODE 18
 ISR_NOERRCODE 19
 ISR_NOERRCODE 20
 ISR_ERRCODE   21
+
 %assign i 22
 %rep 10
 ISR_NOERRCODE i
 %assign i i+1
 %endrep
 
+; IRQs 32..47
 %assign i 32
 %rep 16
 ISR_NOERRCODE i
 %assign i i+1
 %endrep
 
+; Spurious interrupt 255
 ISR_NOERRCODE 255
 
 isr_common_stub:

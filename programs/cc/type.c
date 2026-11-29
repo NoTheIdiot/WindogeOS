@@ -1,4 +1,5 @@
 #include "chibicc.h"
+#include "../../dogec/string.h"
 
 Type *ty_void = &(Type){TY_VOID, 1, 1};
 Type *ty_bool = &(Type){TY_BOOL, 1, 1};
@@ -89,7 +90,7 @@ bool is_compatible(Type *t1, Type *t2) {
 
 Type *copy_type(Type *ty) {
   Type *ret = calloc(1, sizeof(Type));
-  *ret = *ty;
+  memcpy(ret, ty, sizeof(Type));
   ret->origin = ty;
   return ret;
 }

@@ -1,6 +1,7 @@
 // This is an implementation of the open-addressing hash table.
 
 #include "chibicc.h"
+#include "../../dogec/stdio.h"
 
 // Initial hash bucket size
 #define INIT_SIZE 16

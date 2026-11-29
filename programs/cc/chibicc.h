@@ -1,10 +1,286 @@
+#ifndef CHIBICC_H
+#define CHIBICC_H
+
 #define _POSIX_C_SOURCE 200809L
 #include "../../dogec/stdint.h"
 #include "../../dogec/stddef.h"
 #include "../../dogec/bool.h"
+#include "../../dogec/string.h"
+
+#include <stdarg.h>
+#if defined(__has_include)
+#if __has_include("../dogec/stdio.h")
+#include "../dogec/stdio.h"
+#elif __has_include("../../dogec/stdio.h")
+#include "../../dogec/stdio.h"
+#endif
+#endif
+static inline int cc_isdigit(int c) {
+  return (unsigned char)c >= '0' && (unsigned char)c <= '9';
+}
+
+static inline int cc_isxdigit(int c) {
+  unsigned char uc = (unsigned char)c;
+  return (uc >= '0' && uc <= '9') ||
+         (uc >= 'a' && uc <= 'f') ||
+         (uc >= 'A' && uc <= 'F');
+}
+
+static inline int cc_isalpha(int c) {
+  unsigned char uc = (unsigned char)c;
+  return (uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z');
+}
+
+static inline int cc_isalnum(int c) {
+  return cc_isalpha(c) || cc_isdigit(c);
+}
+
+static inline int cc_isspace(int c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+static inline int cc_ispunct(int c) {
+  unsigned char uc = (unsigned char)c;
+  return uc > 0x20 && uc < 0x7f && !cc_isalnum(c);
+}
+
+#ifndef isdigit
+#define isdigit(c) cc_isdigit(c)
+#endif
+#ifndef isxdigit
+#define isxdigit(c) cc_isxdigit(c)
+#endif
+#ifndef isalnum
+#define isalnum(c) cc_isalnum(c)
+#endif
+#ifndef isspace
+#define isspace(c) cc_isspace(c)
+#endif
+#ifndef ispunct
+#define ispunct(c) cc_ispunct(c)
+#endif
+
+static inline uint64_t cc_strtoul(const char *nptr, char **endptr, int base) {
+  const char *p = nptr ? nptr : "";
+  while (cc_isspace(*p))
+    p++;
+
+  if (base == 0) {
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X') && cc_isxdigit(p[2])) {
+      base = 16;
+      p += 2;
+    } else if (p[0] == '0') {
+      base = 8;
+      p += 1;
+    } else {
+      base = 10;
+    }
+  } else if (base == 16 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+    p += 2;
+  }
+
+  uint64_t acc = 0;
+  bool any = false;
+  while (*p) {
+    int d = -1;
+    unsigned char uc = (unsigned char)*p;
+    if (uc >= '0' && uc <= '9')
+      d = uc - '0';
+    else if (uc >= 'a' && uc <= 'z')
+      d = uc - 'a' + 10;
+    else if (uc >= 'A' && uc <= 'Z')
+      d = uc - 'A' + 10;
+
+    if (d < 0 || d >= base)
+      break;
+    acc = acc * (uint64_t)base + (uint64_t)d;
+    any = true;
+    p++;
+  }
+
+  if (endptr)
+    *endptr = (char *)(any ? p : (nptr ? nptr : p));
+  return acc;
+}
+
+static inline long double cc_strtold(const char *nptr, char **endptr) {
+  const char *p = nptr ? nptr : "";
+  while (cc_isspace(*p))
+    p++;
+
+  const char *start = p;
+  int sign = 1;
+  if (*p == '+' || *p == '-') {
+    if (*p == '-')
+      sign = -1;
+    p++;
+  }
+
+  long double val = 0.0L;
+  bool seen = false;
+  while (cc_isdigit(*p)) {
+    val = val * 10.0L + (long double)(*p - '0');
+    seen = true;
+    p++;
+  }
+
+  if (*p == '.') {
+    p++;
+    long double scale = 0.1L;
+    while (cc_isdigit(*p)) {
+      val += (long double)(*p - '0') * scale;
+      scale *= 0.1L;
+      seen = true;
+      p++;
+    }
+  }
+
+  if (seen && (*p == 'e' || *p == 'E')) {
+    const char *exp_start = p;
+    p++;
+    int exp_sign = 1;
+    if (*p == '+' || *p == '-') {
+      if (*p == '-')
+        exp_sign = -1;
+      p++;
+    }
+    if (cc_isdigit(*p)) {
+      int exp_val = 0;
+      while (cc_isdigit(*p)) {
+        exp_val = exp_val * 10 + (*p - '0');
+        p++;
+      }
+      long double factor = 1.0L;
+      long double base10 = 10.0L;
+      int e = exp_val;
+      while (e > 0) {
+        if (e & 1)
+          factor *= base10;
+        base10 *= base10;
+        e >>= 1;
+      }
+      if (exp_sign < 0)
+        val /= factor;
+      else
+        val *= factor;
+    } else {
+      p = exp_start;
+    }
+  }
+
+  if (endptr)
+    *endptr = (char *)(seen ? p : start);
+  return sign < 0 ? -val : val;
+}
+
+#ifndef strtoul
+#define strtoul(s, e, b) cc_strtoul((s), (e), (b))
+#endif
+#ifndef strtold
+#define strtold(s, e) cc_strtold((s), (e))
+#endif
 
 #define MAX(x, y) ((x) < (y) ? (y) : (x))
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
+
+#ifndef CC_FORMAT_BUF_SIZE
+#define CC_FORMAT_BUF_SIZE 4096
+#endif
+
+#ifndef CC_HEAP_SIZE
+#define CC_HEAP_SIZE 524288
+#endif
+
+static inline char *cc_alloc_raw(size_t n) {
+  static char cc_heap[CC_HEAP_SIZE];
+  static size_t cc_heap_pos = 0;
+  size_t aligned = (n + 7u) & ~(size_t)7u;
+  if (cc_heap_pos + aligned > sizeof(cc_heap))
+    return NULL;
+  char *ptr = &cc_heap[cc_heap_pos];
+  cc_heap_pos += aligned;
+  return ptr;
+}
+
+#ifndef calloc
+static inline void *cc_calloc(size_t nmemb, size_t size) {
+  size_t total = nmemb * size;
+  void *p = cc_alloc_raw(total);
+  if (p)
+    memset(p, 0, total);
+  return p;
+}
+#define calloc(nmemb, size) cc_calloc((nmemb), (size))
+#endif
+
+#ifndef realloc
+static inline void *cc_realloc(void *ptr, size_t size) {
+  void *p = cc_alloc_raw(size);
+  if (!p)
+    return NULL;
+  if (ptr)
+    memcpy(p, ptr, size);
+  return p;
+}
+#define realloc(ptr, size) cc_realloc((ptr), (size))
+#endif
+
+#ifndef strndup
+static inline char *cc_strndup(const char *s, size_t n) {
+  if (!s)
+    return NULL;
+  size_t len = strnlen(s, n);
+  char *buf = cc_alloc_raw(len + 1);
+  if (!buf)
+    return NULL;
+  memcpy(buf, s, len);
+  buf[len] = '\0';
+  return buf;
+}
+#define strndup(s, n) cc_strndup((s), (n))
+#endif
+
+#ifndef strdup
+static inline char *cc_strdup(const char *s) {
+  if (!s)
+    return NULL;
+  return cc_strndup(s, strlen(s));
+}
+#define strdup(s) cc_strdup((s))
+#endif
+
+typedef struct {
+  FILE fp;
+  char **buf;
+  size_t *size;
+  char *mem;
+  size_t cap;
+  size_t pos;
+} _cc_memstream_t;
+
+static _cc_memstream_t _cc_ms;
+
+static inline FILE *open_memstream(char **ptr, size_t *sizeloc) {
+  if (!ptr || !sizeloc)
+    return NULL;
+  _cc_ms.cap = CC_FORMAT_BUF_SIZE;
+  _cc_ms.mem = cc_alloc_raw(_cc_ms.cap);
+  if (!_cc_ms.mem)
+    return NULL;
+  _cc_ms.mem[0] = '\0';
+  _cc_ms.pos = 0;
+  _cc_ms.buf = ptr;
+  _cc_ms.size = sizeloc;
+  *ptr = _cc_ms.mem;
+  *sizeloc = 0;
+
+  memset(&_cc_ms.fp, 0, sizeof(FILE));
+  _cc_ms.fp.in_use = true;
+  _cc_ms.fp.can_write = true;
+  _cc_ms.fp.kind = _STDIO_STREAM_FILE;
+  snprintf(_cc_ms.fp.path, FILENAME_MAX, "<memstream>");
+  return &_cc_ms.fp;
+}
 
 #ifndef __GNUC__
 # define __attribute__(x)
@@ -32,6 +308,10 @@ char *format(char *fmt, ...) __attribute__((format(printf, 1, 2)));
 //
 // tokenize.c
 //
+
+#ifndef assert
+#define assert(expr) ((void)((expr) ? 0 : (error("assert failed: %s:%d", __FILE__, __LINE__), 0)))
+#endif
 
 // Token
 typedef enum {
@@ -439,3 +719,5 @@ extern StringArray include_paths;
 extern bool opt_fpic;
 extern bool opt_fcommon;
 extern char *base_file;
+
+#endif

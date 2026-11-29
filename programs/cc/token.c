@@ -1,5 +1,6 @@
 #include "chibicc.h"
 #include "../../dogec/stdio.h"
+#include "../../dogec/dogeio.h"
 
 // Input file
 static File *current_file;
@@ -19,7 +20,7 @@ void error(char *fmt, ...) {
   va_start(ap, fmt);
   vfprintf(stderr, fmt, ap);
   fprintf(stderr, "\n");
-  exit(1);
+  exit();
 }
 
 // Reports an error message in the following format.
@@ -59,14 +60,14 @@ void error_at(char *loc, char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   verror_at(current_file->name, current_file->contents, line_no, loc, fmt, ap);
-  exit(1);
+  exit();
 }
 
 void error_tok(Token *tok, char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
-  exit(1);
+  exit();
 }
 
 void warn_tok(Token *tok, char *fmt, ...) {

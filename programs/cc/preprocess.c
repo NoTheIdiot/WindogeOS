@@ -1,4 +1,5 @@
 #include "chibicc.h"
+#include "../../dogec/dogeio.h"
 
 typedef struct MacroParam MacroParam;
 struct MacroParam {
@@ -624,7 +625,7 @@ char *search_include_paths(char *filename) {
 
   for (int i = 0; i < include_paths.len; i++) {
     char *path = format("%s/%s", include_paths.data[i], filename);
-    if (!file_exists(path))
+    if (!fs_exists(path))
       continue;
     hashmap_put(&cache, filename, path);
     include_next_idx = i + 1;
@@ -636,7 +637,7 @@ char *search_include_paths(char *filename) {
 static char *search_include_next(char *filename) {
   for (; include_next_idx < include_paths.len; include_next_idx++) {
     char *path = format("%s/%s", include_paths.data[include_next_idx], filename);
-    if (file_exists(path))
+    if (fs_exists(path))
       return path;
   }
   return NULL;
@@ -762,7 +763,7 @@ static Token *preprocess2(Token *tok) {
 
       if (filename[0] != '/' && is_dquote) {
         char *path = format("%s/%s", dir_of(start->file->name), filename);
-        if (file_exists(path)) {
+        if (fs_exists(path)) {
           tok = include_file(tok, path, start->next->next);
           continue;
         }

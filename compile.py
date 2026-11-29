@@ -267,10 +267,7 @@ def inspect_and_stamp_elf(elf_path):
         endian = "<" if ei_data == 1 else ">"
 
         if ei_class == 2:
-            # ELF64 header fields starting at offset 16:
-            # e_type (H @ 16), e_machine (H @ 18), e_version (I @ 20), e_entry (Q @ 24), e_phoff (Q @ 32)
             e_type, e_machine, _, e_entry, e_phoff = struct.unpack_from(endian + "HHIQQ", header, 16)
-            # e_phentsize (H @ 54), e_phnum (H @ 56)
             e_phentsize, e_phnum = struct.unpack_from(endian + "HH", header, 54)
         else:
             e_type, e_machine = struct.unpack_from(endian + "HH", header, 16)
@@ -279,7 +276,6 @@ def inspect_and_stamp_elf(elf_path):
             e_phentsize = 0
             e_phnum = 0
 
-        # Stamp WindogeOS ABI byte (EI_OSABI at offset 7)
         f.seek(7)
         f.write(b"\x44")
 
@@ -296,12 +292,10 @@ def inspect_and_stamp_elf(elf_path):
                 entry = ph_table[idx * e_phentsize:(idx + 1) * e_phentsize]
                 if len(entry) < 56:
                     break
-                # Elf64_Phdr: p_type (I @ 0), p_flags (I @ 4), p_offset (Q @ 8),
-                #             p_vaddr (Q @ 16), p_paddr (Q @ 24), p_filesz (Q @ 32), p_memsz (Q @ 40)
                 p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz = struct.unpack_from(
                     endian + "IIQQQQQ", entry, 0
                 )
-                if p_type == 1:  # PT_LOAD
+                if p_type == 1:
                     print(
                         f"    PT_LOAD[{idx}] flags=0x{p_flags:x} off=0x{p_offset:x} "
                         f"vaddr=0x{p_vaddr:x} filesz=0x{p_filesz:x} memsz=0x{p_memsz:x}"
@@ -340,26 +334,27 @@ def compile_userland_programs():
     }
     lld_emulation = lld_emulations.get(architecture)
 
-    def get_c_flags(compiler, include_dir=None):
+    def get_c_flags(compiler, include_dir=None, allow_sse=False):
         cmd = [
             compiler,
             f"--target={target_triple}",
             "-ffreestanding",
             "-fno-pie",
             "-fno-stack-protector",
-            "-fno-builtin"
+            "-fno-builtin",
+            "-Wno-switch"
         ]
         if include_dir:
             cmd.append(f"-I{include_dir}")
         if architecture == "x86_64":
-            cmd.extend([
-                "-mno-red-zone",
-                "-m64",
-                "-mno-sse",
-                "-mno-sse2",
-                "-mno-mmx",
-                "-mno-avx"
-            ])
+            cmd.extend(["-mno-red-zone", "-m64"])
+            if not allow_sse:
+                cmd.extend([
+                    "-mno-sse",
+                    "-mno-sse2",
+                    "-mno-mmx",
+                    "-mno-avx"
+                ])
         return cmd
 
     def make_lld_cmd(elf_path, obj_list):
@@ -374,6 +369,36 @@ def compile_userland_programs():
             cmd.extend(["-m", lld_emulation])
         cmd.extend(obj_list)
         return cmd
+
+    def collect_sources(dir_path):
+        found = []
+        for root, dirs, files in os.walk(dir_path):
+            dirs[:] = [d for d in sorted(dirs) if not d.startswith("bin-")]
+            for f in sorted(files):
+                if f.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
+                    found.append(os.path.join(root, f))
+        return found
+
+    def compile_source_list(sources, base_dir, out_root, include_dir=None, allow_sse=False):
+        objs = []
+        for src in sources:
+            rel = os.path.relpath(src, base_dir)
+            obj_p = os.path.join(out_root, rel.replace(os.path.sep, "_") + ".o")
+            os.makedirs(os.path.dirname(obj_p), exist_ok=True)
+
+            if src.endswith(".asm"):
+                if architecture != "x86_64":
+                    print("Error: .asm programs require x86_64 architecture for NASM.")
+                    sys.exit(1)
+                c_cmd = [nasm_path, "-felf64", src, "-o", obj_p]
+            elif src.endswith((".cpp", ".cc")):
+                c_cmd = get_c_flags(clangxx_path, include_dir, allow_sse=allow_sse) + ["-c", src, "-o", obj_p]
+            else:
+                c_cmd = get_c_flags(clang_path, include_dir, allow_sse=allow_sse) + ["-c", src, "-o", obj_p]
+
+            run_command(c_cmd)
+            objs.append(obj_p)
+        return objs
 
     user_binaries = []
     system_binaries = []
@@ -390,17 +415,38 @@ def compile_userland_programs():
     def compile_items_in(source_base, destination_dir, target_list, is_system_folder=False):
         if not os.path.exists(source_base):
             return
+
+        cc_dir = os.path.join(source_base, "cc")
+        standalone_cc = os.path.join(source_base, "cc.c")
+        if os.path.isdir(cc_dir) or os.path.isfile(standalone_cc):
+            cc_sources = []
+            if os.path.isfile(standalone_cc):
+                cc_sources.append(standalone_cc)
+            if os.path.isdir(cc_dir):
+                for s in collect_sources(cc_dir):
+                    if os.path.abspath(s) not in [os.path.abspath(x) for x in cc_sources]:
+                        cc_sources.append(s)
+
+            if cc_sources:
+                inc_dir = cc_dir if os.path.isdir(cc_dir) else source_base
+                cc_out = os.path.join(destination_dir, "cc_objs")
+                os.makedirs(cc_out, exist_ok=True)
+                cc_objs = compile_source_list(
+                    cc_sources, source_base, cc_out, include_dir=inc_dir, allow_sse=True
+                )
+                elf_path = os.path.join(destination_dir, "cc")
+                run_command(make_lld_cmd(elf_path, cc_objs))
+                inspect_and_stamp_elf(elf_path)
+                target_list.append(elf_path)
+                print("[SUCCESS] Compiled package: cc")
+
         for item in sorted(os.listdir(source_base)):
             item_path = os.path.join(source_base, item)
-            if item.startswith("bin-") or (not is_system_folder and item == "system"):
+            if item.startswith("bin-") or item == "cc" or item == "cc.c" or (not is_system_folder and item == "system"):
                 continue
 
-            # For "cc", only allow a standalone file named "cc.c" (ignore other cc* helper files)
             if os.path.isfile(item_path) and item.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
                 prog_name, _ = os.path.splitext(item)
-                if prog_name == "cc" and item != "cc.c":
-                    continue
-
                 obj_path = os.path.join(destination_dir, f"{prog_name}.o")
                 elf_path = os.path.join(destination_dir, prog_name)
 
@@ -425,45 +471,13 @@ def compile_userland_programs():
 
             elif os.path.isdir(item_path):
                 prog_name = item
-                sub_sources = []
-                has_cc_entry = False
-
-                for root, dirs, files in os.walk(item_path):
-                    for f in sorted(files):
-                        if prog_name == "cc" and f == "cc.c":
-                            has_cc_entry = True
-                        if f.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
-                            sub_sources.append(os.path.join(root, f))
-
+                sub_sources = collect_sources(item_path)
                 if not sub_sources:
                     continue
 
-                # If this directory is "cc/", only build the binary if "cc.c" is present
-                if prog_name == "cc" and not has_cc_entry:
-                    print("[Build Info] Skipping 'cc/' directory: 'cc.c' not found.")
-                    continue
-
-                obj_files = []
                 sub_out_dir = os.path.join(destination_dir, prog_name)
                 os.makedirs(sub_out_dir, exist_ok=True)
-
-                for src in sub_sources:
-                    rel = os.path.relpath(src, item_path)
-                    obj_p = os.path.join(sub_out_dir, rel.replace(os.path.sep, "_") + ".o")
-                    os.makedirs(os.path.dirname(obj_p), exist_ok=True)
-
-                    if src.endswith(".asm"):
-                        if architecture != "x86_64":
-                            print("Error: .asm packages require x86_64 architecture for NASM.")
-                            sys.exit(1)
-                        c_cmd = [nasm_path, "-felf64", src, "-o", obj_p]
-                    elif src.endswith((".cpp", ".cc")):
-                        c_cmd = get_c_flags(clangxx_path, item_path) + ["-c", src, "-o", obj_p]
-                    else:
-                        c_cmd = get_c_flags(clang_path, item_path) + ["-c", src, "-o", obj_p]
-
-                    run_command(c_cmd)
-                    obj_files.append(obj_p)
+                obj_files = compile_source_list(sub_sources, item_path, sub_out_dir, include_dir=item_path)
 
                 elf_path = os.path.join(destination_dir, prog_name)
                 link_cmd = make_lld_cmd(elf_path, obj_files)

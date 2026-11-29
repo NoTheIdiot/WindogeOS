@@ -654,7 +654,6 @@ static inline uint64_t handle_fs(registers_t *regs) {
             uint64_t max_entries = regs->r10;
 
             char kpath[USER_PATH_LIMIT];
-
             if (!copy_str_from_user(kpath, user_path, sizeof(kpath))) {
                 return ERR_BAD_PTR;
             }
@@ -663,25 +662,28 @@ static inline uint64_t handle_fs(registers_t *regs) {
                 return ERR_INVAL;
             }
 
-            if (!is_valid_user_ptr(user_entries, sizeof(fs_t) * max_entries)) {
+            size_t total_bytes = (size_t)max_entries * sizeof(fs_t);
+            if (!is_valid_user_ptr(user_entries, total_bytes)) {
                 return ERR_BAD_PTR;
             }
 
-            fs_t kentries[256];
-
+            static fs_t kentries[256];
             int count = fs_list(kpath, kentries, (int)max_entries);
             if (count < 0) {
                 return ERR_INVAL;
             }
+            if ((uint64_t)count > max_entries) {
+                count = (int)max_entries;
+            }
 
             if (count > 0) {
-                if (!copy_to_user(user_entries, kentries, sizeof(fs_t) * count)) {
+                if (!copy_to_user(user_entries, kentries, (size_t)count * sizeof(fs_t))) {
                     return ERR_BAD_PTR;
                 }
             }
 
             return (uint64_t)count;
-        }
+            }
 
         case FS_CHDIR: {
             const char *user_path = (const char *)regs->rsi;
@@ -942,7 +944,7 @@ static inline uint64_t handle_proc(registers_t *regs) {
             refresh_kernel_gs_base();
 
             sprintf("[PROC] Before");
-            run(kfilename, file_size, argc, (argc > 0) ? kargv_ptrs : NULL);
+            run(kfilename, 262144, argc, (argc > 0) ? kargv_ptrs : NULL);
             sprintf("[PROC] After");
 
             bsp_cpu_data.kernel_rsp = saved_kernel_rsp;
