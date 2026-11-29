@@ -395,8 +395,12 @@ def compile_userland_programs():
             if item.startswith("bin-") or (not is_system_folder and item == "system"):
                 continue
 
+            # For "cc", only allow a standalone file named "cc.c" (ignore other cc* helper files)
             if os.path.isfile(item_path) and item.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
                 prog_name, _ = os.path.splitext(item)
+                if prog_name == "cc" and item != "cc.c":
+                    continue
+
                 obj_path = os.path.join(destination_dir, f"{prog_name}.o")
                 elf_path = os.path.join(destination_dir, prog_name)
 
@@ -422,12 +426,21 @@ def compile_userland_programs():
             elif os.path.isdir(item_path):
                 prog_name = item
                 sub_sources = []
+                has_cc_entry = False
+
                 for root, dirs, files in os.walk(item_path):
                     for f in sorted(files):
+                        if prog_name == "cc" and f == "cc.c":
+                            has_cc_entry = True
                         if f.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
                             sub_sources.append(os.path.join(root, f))
 
                 if not sub_sources:
+                    continue
+
+                # If this directory is "cc/", only build the binary if "cc.c" is present
+                if prog_name == "cc" and not has_cc_entry:
+                    print("[Build Info] Skipping 'cc/' directory: 'cc.c' not found.")
                     continue
 
                 obj_files = []
