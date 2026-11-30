@@ -495,4 +495,130 @@ int     user_passwd(const char *username, const char *new_password);
 void reboot(void);
 void shutdown(void);
 
+// internet device register
+#define NET_CTRL    0x00000
+#define NET_STATUS  0x00008
+#define NET_EECD    0x00010
+#define NET_EERD    0x00014
+#define NET_ICR     0x000C0
+#define NET_IMS     0x000D0
+#define NET_IMC     0x000D8
+#define NET_RCTL    0x00100
+#define NET_TCTL    0x00400
+#define NET_TIPG    0x00410
+
+#define NET_RDBAL   0x02800
+#define NET_RDBAH   0x02804
+#define NET_RDLEN   0x02808
+#define NET_RDH     0x02810
+#define NET_RDT     0x02818
+
+#define NET_TDBAL   0x03800
+#define NET_TDBAH   0x03804
+#define NET_TDLEN   0x03808
+#define NET_TDH     0x03810
+#define NET_TDT     0x03818
+
+#define NET_MTA     0x05200
+#define NET_RAL     0x05400
+#define NET_RAH     0x05404
+
+#define CTRL_FD             (1 << 0)
+#define CTRL_LRST           (1 << 3)
+#define CTRL_ASDE           (1 << 5)
+#define CTRL_SLU            (1 << 6)
+#define CTRL_ILOS           (1 << 7)
+#define CTRL_FRCSPD         (1 << 11)
+#define CTRL_FRCDPLX        (1 << 12)
+#define CTRL_RST            (1 << 26)
+#define CTRL_RFCE           (1 << 27)
+#define CTRL_TFCE           (1 << 28)
+#define CTRL_VME            (1 << 30)
+#define CTRL_PHY_RST        (1 << 31)
+
+#define STATUS_FD           (1 << 0)
+#define STATUS_LU           (1 << 1)
+#define STATUS_TXOFF        (1 << 4)
+#define STATUS_TBIMODE      (1 << 5)
+#define STATUS_SPEED_10     (0 << 6)
+#define STATUS_SPEED_100    (1 << 6)
+#define STATUS_SPEED_1000   (2 << 6)
+
+#define RCTL_EN             (1 << 1)
+#define RCTL_SBP            (1 << 2)
+#define RCTL_UPE            (1 << 3)
+#define RCTL_MPE            (1 << 4)
+#define RCTL_LPE            (1 << 5)
+#define RCTL_LBM_NONE       (0 << 6)
+#define RCTL_LBM_PHY        (3 << 6)
+#define RCTL_RDMTS_HALF     (0 << 8)
+#define RCTL_RDMTS_QUARTER  (1 << 8)
+#define RCTL_RDMTS_EIGHTH   (2 << 8)
+#define RCTL_BAM            (1 << 15)
+#define RCTL_VFE            (1 << 18)
+#define RCTL_CFIEN          (1 << 19)
+#define RCTL_CFI            (1 << 20)
+#define RCTL_DPF            (1 << 22)
+#define RCTL_PMCF           (1 << 23)
+#define RCTL_BSEX           (1 << 25)
+#define RCTL_SECRC          (1 << 26)
+
+#define RCTL_BSIZE_2048     (0 << 16)
+#define RCTL_BSIZE_1024     (1 << 16)
+#define RCTL_BSIZE_512      (2 << 16)
+#define RCTL_BSIZE_256      (3 << 16)
+#define RCTL_BSIZE_16384    ((1 << 16) | RCTL_BSEX)
+#define RCTL_BSIZE_8192     ((2 << 16) | RCTL_BSEX)
+#define RCTL_BSIZE_4096     ((3 << 16) | RCTL_BSEX)
+
+#define TCTL_EN             (1 << 1)
+#define TCTL_PSP            (1 << 3)
+#define TCTL_CT_SHIFT       4
+#define TCTL_COLD_SHIFT     12
+#define TCTL_SWXOFF         (1 << 22)
+#define TCTL_RTLC           (1 << 24)
+#define TCTL_NRTU           (1 << 25)
+
+#define INT_TXDW            (1 << 0)
+#define INT_TXQE            (1 << 1)
+#define INT_LSC             (1 << 2)
+#define INT_RXSEQ           (1 << 3)
+#define INT_RXDMT0          (1 << 4)
+#define INT_RXO             (1 << 6)
+#define INT_RXT0            (1 << 7)
+#define INT_MDAC            (1 << 9)
+#define INT_RXCFG           (1 << 10)
+#define INT_PHYINT          (1 << 12)
+#define INT_TXD_LOW         (1 << 15)
+#define INT_SRPD            (1 << 16)
+
+#define RXD_STAT_DD         (1 << 0)
+#define RXD_STAT_EOP        (1 << 1)
+
+#define TXD_CMD_EOP         (1 << 0)
+#define TXD_CMD_IFCS        (1 << 1)
+#define TXD_CMD_RS          (1 << 3)
+#define TXD_STAT_DD         (1 << 0)
+
+#define RAH_AV              (1 << 31)
+
+typedef struct {
+    volatile uint64_t addr;
+    volatile uint16_t length;
+    volatile uint16_t checksum;
+    volatile uint8_t  status;
+    volatile uint8_t  errors;
+    volatile uint16_t special;
+} __attribute__((packed)) net_rx_desc_t;
+
+typedef struct {
+    volatile uint64_t addr;
+    volatile uint16_t length;
+    volatile uint8_t  cso;
+    volatile uint8_t  cmd;
+    volatile uint8_t  status;
+    volatile uint8_t  css;
+    volatile uint16_t special;
+} __attribute__((packed)) net_tx_desc_t;
+
 #endif
