@@ -298,7 +298,6 @@ void windoge(void) {
     test_networking();
 
     sti();
-    halt();
 
     users_init();
     temp();
