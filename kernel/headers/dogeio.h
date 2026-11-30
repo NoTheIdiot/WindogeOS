@@ -621,4 +621,13 @@ typedef struct {
     volatile uint16_t special;
 } __attribute__((packed)) net_tx_desc_t;
 
+extern uint8_t net_mac[6];
+
+void net_init(uintptr_t bar0_virt);
+int net_send(const void *data, uint16_t len);
+int net_recv(void *out_buf, uint16_t max_len);
+void net_irq_handler(void);
+void start_network(void);
+void test_networking(void);
+
 #endif

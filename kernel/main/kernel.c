@@ -290,10 +290,15 @@ void windoge(void) {
     printf("[\033[96m ... \033[0m] Init System Calls\n");
     init_syscalls();
     printf("[\033[92m wow \033[0m] System Calls done\n");
+    printf("[\033[96m ... \033[0m] Init Networking (Internet)\n");
+    start_network();
+    printf("[\033[92m wow \033[0m] Networking done\n");
 
-    printf("\033[96mWindogeOS has booted. \033[0m\n");
-    printf("\033[96mUh, now what?\n\033[0m");
+    printf("[\033[92m TEST \033[0m] Testing shit\n");
+    test_networking();
+
     sti();
+    halt();
 
     users_init();
     temp();

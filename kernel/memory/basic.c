@@ -42,6 +42,40 @@ void zero_page_4k(void *virt_addr) {
     }
 }
 
+uint64_t virt_to_phys(void *virt_addr) {
+    uint64_t vaddr = (uint64_t)virt_addr;
+
+    if (hhdm_offset != 0 && vaddr >= hhdm_offset && vaddr < 0xFFFFFFFF80000000ULL) {
+        return vaddr - hhdm_offset;
+    }
+
+    uint64_t pml4_idx = (vaddr >> 39) & 0x1FF;
+    uint64_t pdpt_idx = (vaddr >> 30) & 0x1FF;
+    uint64_t pd_idx   = (vaddr >> 21) & 0x1FF;
+    uint64_t pt_idx   = (vaddr >> 12) & 0x1FF;
+    uint64_t page_off = vaddr & 0xFFF;
+
+    uint64_t *pml4 = (uint64_t *)phys_to_virt(read_cr3() & 0x000FFFFFFFFFF000ULL);
+    if (!(pml4[pml4_idx] & 1)) return 0; // Not present
+
+    uint64_t *pdpt = (uint64_t *)phys_to_virt(pml4[pml4_idx] & 0x000FFFFFFFFFF000ULL);
+    if (!(pdpt[pdpt_idx] & 1)) return 0;
+    if (pdpt[pdpt_idx] & (1ULL << 7)) { 
+        return (pdpt[pdpt_idx] & 0x000FFFFFC0000000ULL) | (vaddr & 0x3FFFFFFFULL);
+    }
+
+    uint64_t *pd = (uint64_t *)phys_to_virt(pdpt[pdpt_idx] & 0x000FFFFFFFFFF000ULL);
+    if (!(pd[pd_idx] & 1)) return 0;
+    if (pd[pd_idx] & (1ULL << 7)) { 
+        return (pd[pd_idx] & 0x000FFFFFFFE00000ULL) | (vaddr & 0x1FFFFFULL);
+    }
+
+    uint64_t *pt = (uint64_t *)phys_to_virt(pd[pd_idx] & 0x000FFFFFFFFFF000ULL);
+    if (!(pt[pt_idx] & 1)) return 0;
+
+    return (pt[pt_idx] & 0x000FFFFFFFFFF000ULL) | page_off;
+}
+
 static bool is_page_on_freelist(const free_page_node_t *target) {
     const free_page_node_t *cur = free_head;
     while (cur) {
