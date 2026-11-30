@@ -5,6 +5,10 @@
 
 extern void sleep_ms(uint64_t ms);
 
+#define ETH_MAX_FRAME 1514
+#define MAX_UDP_PAYLOAD (1500 - 20 - 8)
+#define MAX_ICMP_PAYLOAD (1500 - 20 - 8)
+
 typedef struct __attribute__((packed)) {
     uint8_t  dst[6];
     uint8_t  src[6];
@@ -39,7 +43,7 @@ typedef struct __attribute__((packed)) {
     uint16_t icmp_csum;
     uint16_t icmp_id;
     uint16_t icmp_seq;
-    char     payload[15];
+    char     payload[];
 } icmp_pkt_t;
 
 typedef struct __attribute__((packed)) {
@@ -60,8 +64,8 @@ typedef struct __attribute__((packed)) {
     uint16_t dst_port;
     uint16_t udp_len;
     uint16_t udp_csum;
-    char     payload[21];
-} test_udp_pkt_t;
+    char     payload[];
+} udp_pkt_t;
 
 static inline uint16_t bswap16(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
@@ -126,29 +130,37 @@ bool net_test_arp(uint8_t out_gw_mac[6]) {
     return false;
 }
 
-bool net_test_ping(const uint8_t gw_mac[6]) {
-    icmp_pkt_t ping;
-    memset(&ping, 0, sizeof(ping));
-    memcpy(ping.dst, gw_mac, 6);
-    memcpy(ping.src, net_mac, 6);
-    ping.ethertype = bswap16(0x0800);
+bool net_test_ping(const uint8_t gw_mac[6], const char *msg) {
+    size_t payload_len = strlen(msg);
+    if (payload_len > MAX_ICMP_PAYLOAD) {
+        payload_len = MAX_ICMP_PAYLOAD;
+    }
 
-    ping.ver_ihl = 0x45;
-    ping.tot_len = bswap16(20 + 8 + sizeof(ping.payload));
-    ping.ttl     = 64;
-    ping.proto   = 1;
-    ping.src_ip[0] = 10; ping.src_ip[1] = 0; ping.src_ip[2] = 2; ping.src_ip[3] = 15;
-    ping.dst_ip[0] = 10; ping.dst_ip[1] = 0; ping.dst_ip[2] = 2; ping.dst_ip[3] = 2;
-    ping.ip_csum = net_checksum(&ping.ver_ihl, 20);
+    uint8_t frame_buf[ETH_MAX_FRAME];
+    memset(frame_buf, 0, sizeof(icmp_pkt_t) + payload_len);
 
-    ping.icmp_type = 8;
-    ping.icmp_code = 0;
-    ping.icmp_id   = bswap16(0x1337);
-    ping.icmp_seq  = bswap16(1);
-    memcpy(ping.payload, "WindogeOS Ping!", sizeof(ping.payload));
-    ping.icmp_csum = net_checksum(&ping.icmp_type, 8 + sizeof(ping.payload));
+    icmp_pkt_t *ping = (icmp_pkt_t *)frame_buf;
+    memcpy(ping->dst, gw_mac, 6);
+    memcpy(ping->src, net_mac, 6);
+    ping->ethertype = bswap16(0x0800);
 
-    int rc = net_send(&ping, sizeof(ping));
+    ping->ver_ihl = 0x45;
+    ping->tot_len = bswap16(20 + 8 + payload_len);
+    ping->ttl     = 64;
+    ping->proto   = 1;
+    ping->src_ip[0] = 10; ping->src_ip[1] = 0; ping->src_ip[2] = 2; ping->src_ip[3] = 15;
+    ping->dst_ip[0] = 10; ping->dst_ip[1] = 0; ping->dst_ip[2] = 2; ping->dst_ip[3] = 2;
+    ping->ip_csum = net_checksum(&ping->ver_ihl, 20);
+
+    ping->icmp_type = 8;
+    ping->icmp_code = 0;
+    ping->icmp_id   = bswap16(0x1337);
+    ping->icmp_seq  = bswap16(1);
+    memcpy(ping->payload, msg, payload_len);
+    ping->icmp_csum = net_checksum(&ping->icmp_type, 8 + payload_len);
+
+    size_t total_frame_len = sizeof(icmp_pkt_t) + payload_len;
+    int rc = net_send(frame_buf, total_frame_len);
     printf("net_test_ping: sent rc=%d\n", rc);
     sprintf("net_test_ping: sent rc=%d\n", rc);
 
@@ -175,29 +187,37 @@ bool net_test_ping(const uint8_t gw_mac[6]) {
     return false;
 }
 
-int net_test_udp(const uint8_t gw_mac[6]) {
-    test_udp_pkt_t pkt;
-    memset(&pkt, 0, sizeof(pkt));
-    memcpy(pkt.dst, gw_mac, 6);
-    memcpy(pkt.src, net_mac, 6);
-    pkt.ethertype = bswap16(0x0800);
+int net_send_udp_str(const uint8_t gw_mac[6], uint16_t src_port, uint16_t dst_port, const char *msg) {
+    size_t payload_len = strlen(msg);
+    if (payload_len > MAX_UDP_PAYLOAD) {
+        payload_len = MAX_UDP_PAYLOAD;
+    }
 
-    pkt.ver_ihl = 0x45;
-    pkt.tot_len = bswap16(20 + 8 + sizeof(pkt.payload));
-    pkt.ttl     = 64;
-    pkt.proto   = 17;
-    pkt.src_ip[0] = 10; pkt.src_ip[1] = 0; pkt.src_ip[2] = 2; pkt.src_ip[3] = 15;
-    pkt.dst_ip[0] = 10; pkt.dst_ip[1] = 0; pkt.dst_ip[2] = 2; pkt.dst_ip[3] = 2;
-    pkt.ip_csum = net_checksum(&pkt.ver_ihl, 20);
+    uint8_t frame_buf[ETH_MAX_FRAME];
+    memset(frame_buf, 0, sizeof(udp_pkt_t) + payload_len);
 
-    pkt.src_port = bswap16(12345);
-    pkt.dst_port = bswap16(9999);
-    pkt.udp_len  = bswap16(8 + sizeof(pkt.payload));
-    memcpy(pkt.payload, "I'm going to touch you", sizeof(pkt.payload));
+    udp_pkt_t *pkt = (udp_pkt_t *)frame_buf;
+    memcpy(pkt->dst, gw_mac, 6);
+    memcpy(pkt->src, net_mac, 6);
+    pkt->ethertype = bswap16(0x0800);
 
-    int rc = net_send(&pkt, sizeof(pkt));
-    printf("net_test_udp: sent rc=%d\n", rc);
-    sprintf("net_test_udp: sent rc=%d\n", rc);
+    pkt->ver_ihl = 0x45;
+    pkt->tot_len = bswap16(20 + 8 + payload_len);
+    pkt->ttl     = 64;
+    pkt->proto   = 17;
+    pkt->src_ip[0] = 10; pkt->src_ip[1] = 0; pkt->src_ip[2] = 2; pkt->src_ip[3] = 15;
+    pkt->dst_ip[0] = 10; pkt->dst_ip[1] = 0; pkt->dst_ip[2] = 2; pkt->dst_ip[3] = 2;
+    pkt->ip_csum = net_checksum(&pkt->ver_ihl, 20);
+
+    pkt->src_port = bswap16(src_port);
+    pkt->dst_port = bswap16(dst_port);
+    pkt->udp_len  = bswap16(8 + payload_len);
+    memcpy(pkt->payload, msg, payload_len);
+
+    size_t total_frame_len = sizeof(udp_pkt_t) + payload_len;
+    int rc = net_send(frame_buf, total_frame_len);
+    printf("net_send_udp_str: sent %zu bytes, rc=%d\n", payload_len, rc);
+    sprintf("net_send_udp_str: sent %zu bytes, rc=%d\n", payload_len, rc);
     return rc;
 }
 
@@ -205,6 +225,6 @@ void test_networking(void) {
     sleep_ms(500);
     uint8_t gw_mac[6] = {0x52, 0x55, 0x0A, 0x00, 0x02, 0x02};
     net_test_arp(gw_mac);
-    net_test_ping(gw_mac);
-    net_test_udp(gw_mac);
+    net_test_ping(gw_mac, "WindogeOS Ping!");
+    net_send_udp_str(gw_mac, 12345, 9999, "I'm going to touch you");
 }
