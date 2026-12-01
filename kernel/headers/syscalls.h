@@ -8,6 +8,7 @@ enum {
     MEM  = 4,
     IPC  = 5,
     PROC = 6,
+    NET  = 7,
 };
 
 enum {
@@ -46,6 +47,14 @@ enum {
 enum {
     IPC_SEND = 1,
     IPC_RECV = 2
+};
+
+enum {
+    NET_PING = 1,
+    NET_TCP_CONNECT = 2,
+    NET_TCP_SEND = 3,
+    NET_TCP_RECV = 4,
+    NET_TCP_CLOSE = 5
 };
 
 enum {

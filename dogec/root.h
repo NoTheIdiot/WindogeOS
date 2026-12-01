@@ -12,6 +12,7 @@ enum {
     MEM  = 4,
     IPC  = 5,
     PROC = 6,
+    NET  = 7,
 };
 
 enum {
@@ -52,6 +53,14 @@ enum {
 enum {
     IPC_SEND = 0x01,
     IPC_RECV = 0x02
+};
+
+enum {
+    NET_PING = 0x01,
+    NET_TCP_CONNECT = 0x02,
+    NET_TCP_SEND = 0x03,
+    NET_TCP_RECV = 0x04,
+    NET_TCP_CLOSE = 0x05
 };
 
 enum {
@@ -466,6 +475,52 @@ static inline uint64_t root_ipc(uint32_t opcode, ...) {
             void *buf = va_arg(args, void *);
             uint64_t max_len = va_arg(args, uint64_t);
             ret = syscall_3(IPC, IPC_RECV, (uint64_t)buf, max_len);
+            break;
+        }
+        default:
+            break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+static inline uint64_t root_net(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case NET_PING: {
+            const uint8_t *address = va_arg(args, const uint8_t *);
+            uint64_t timeout_ms = va_arg(args, uint64_t);
+            ret = syscall_3(NET, NET_PING, (uint64_t)address, timeout_ms);
+            break;
+        }
+        case NET_TCP_CONNECT: {
+            const uint8_t *address = va_arg(args, const uint8_t *);
+            uint64_t port = va_arg(args, uint64_t);
+            uint64_t timeout_ms = va_arg(args, uint64_t);
+            ret = syscall_4(NET, NET_TCP_CONNECT, (uint64_t)address,
+                            port, timeout_ms);
+            break;
+        }
+        case NET_TCP_SEND: {
+            const void *buffer = va_arg(args, const void *);
+            uint64_t length = va_arg(args, uint64_t);
+            ret = syscall_3(NET, NET_TCP_SEND, (uint64_t)buffer, length);
+            break;
+        }
+        case NET_TCP_RECV: {
+            void *buffer = va_arg(args, void *);
+            uint64_t capacity = va_arg(args, uint64_t);
+            uint64_t timeout_ms = va_arg(args, uint64_t);
+            ret = syscall_4(NET, NET_TCP_RECV, (uint64_t)buffer,
+                            capacity, timeout_ms);
+            break;
+        }
+        case NET_TCP_CLOSE: {
+            ret = syscall_1(NET, NET_TCP_CLOSE);
             break;
         }
         default:

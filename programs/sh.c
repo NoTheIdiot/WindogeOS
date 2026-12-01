@@ -670,7 +670,7 @@ static int eval_line(char *line) {
         if (fsize <= 0) {
             printf("sh: command not found: %s\n", argv[0]);
             status = -1;
-        } else if (exec_prog(argv[0], (uint64_t)fsize) < 0) {
+        } else if (run(argv[0], (size_t)fsize, argc, argv) < 0) {
             printf("sh: failed to execute '%s'\n", argv[0]);
             status = -1;
         }

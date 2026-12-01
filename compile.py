@@ -847,7 +847,8 @@ def generate_hdd_image(include_cc_test=False):
 
 
 def execute_qemu_hdd(test_commands=None, expected_output=None,
-                     timeout_seconds=0):
+                     timeout_seconds=0, boot_output_marker=None,
+                     boot_failure_marker=None):
     img_target = f"{boot_image_config['name']}.img"
     if not os.path.exists(img_target):
         print(f"Error: Disk image '{img_target}' not found. Build it first using: python compile.py all-img")
@@ -861,13 +862,14 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
     qemu_log_path = "qemu.log"
     run_log_path = "windoge.log"
     temporary_paths = []
-    if test_commands:
+    if test_commands or boot_output_marker:
         for suffix in [".pcap", ".qemu.log"]:
-            fd, path = tempfile.mkstemp(prefix="windoge-cc-test", suffix=suffix)
+            fd, path = tempfile.mkstemp(prefix="windoge-test", suffix=suffix)
             os.close(fd)
             temporary_paths.append(path)
         capture_path, qemu_log_path = temporary_paths
         run_log_path = temporary_paths[1] + ".run"
+        temporary_paths.append(run_log_path)
 
     qemu_arguments = [
         f"qemu-system-{architecture}",
@@ -883,7 +885,7 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
         "-d", "int,cpu_reset,mmu",
         "-D", qemu_log_path,
     ]
-    if test_commands:
+    if test_commands or boot_output_marker:
         qemu_arguments += ["-display", "none"]
 
 
@@ -901,8 +903,13 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
 
     output = bytearray()
 
-    def wait_for_output(process, marker, start, deadline):
+    def wait_for_output(process, marker, start, deadline, failure_marker=None):
         while marker not in output[start:]:
+            if failure_marker and failure_marker in output[start:]:
+                tail = output[-2048:].decode("utf-8", errors="replace")
+                raise RuntimeError(
+                    f"QEMU reported {failure_marker!r} before {marker!r}:\n{tail}"
+                )
             if process.poll() is not None:
                 tail = output[-2048:].decode("utf-8", errors="replace")
                 raise RuntimeError(f"QEMU exited before {marker!r} appeared:\n{tail}")
@@ -926,18 +933,25 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
                 stderr=subprocess.STDOUT,
                 bufsize=0
             )
-            if test_commands:
+            if test_commands or boot_output_marker:
                 try:
                     deadline = time.monotonic() + (timeout_seconds or 90)
-                    wait_for_output(process, b"> ", 0, deadline)
-                    for command in test_commands:
-                        start = len(output)
-                        process.stdin.write((command + "\n").encode("utf-8"))
-                        process.stdin.flush()
-                        marker = expected_output.encode("utf-8") if (
-                            expected_output and command == test_commands[-1]
-                        ) else b"> "
-                        wait_for_output(process, marker, start, deadline)
+                    if boot_output_marker:
+                        wait_for_output(
+                            process, boot_output_marker.encode("utf-8"), 0, deadline,
+                            boot_failure_marker.encode("utf-8")
+                            if boot_failure_marker else None,
+                        )
+                    else:
+                        wait_for_output(process, b"> ", 0, deadline)
+                        for command in test_commands:
+                            start = len(output)
+                            process.stdin.write((command + "\n").encode("utf-8"))
+                            process.stdin.flush()
+                            marker = expected_output.encode("utf-8") if (
+                                expected_output and command == test_commands[-1]
+                            ) else b"> "
+                            wait_for_output(process, marker, start, deadline)
                     process.terminate()
                     process.wait(timeout=5)
                 finally:
@@ -955,7 +969,10 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
                         f"QEMU did not print the expected output {expected_output!r}"
                     )
                 print(decoded_output)
-                print(f"[SUCCESS] In-OS cc smoke test passed")
+                if test_commands:
+                    print("[SUCCESS] In-OS cc smoke test passed")
+                else:
+                    print("[SUCCESS] QEMU network boot test passed")
             else:
                 for line in process.stdout:
                     decoded_line = line.decode("utf-8", errors="replace")
@@ -992,6 +1009,13 @@ if __name__ == "__main__":
             ],
             expected_output="CC_SMOKE_OK: OK 42",
             timeout_seconds=90,
+        )
+    elif requested_action == "test-net":
+        generate_hdd_image()
+        execute_qemu_hdd(
+            boot_output_marker="NET_TEST_OK",
+            boot_failure_marker="NET_TEST_FAILED",
+            timeout_seconds=120,
         )
     else:
         sys.exit(f"Error: Unknown action '{requested_action}'.")

@@ -31,6 +31,8 @@
 #define USER_STRING_LIMIT        4096
 #define USER_PATH_LIMIT          256
 #define USER_INPUT_LIMIT         256
+#define NET_IO_LIMIT             4096
+#define NET_TIMEOUT_LIMIT_MS     120000
 #define MAX_EXEC_ARGS            32
 #define MAX_ARG_LEN              256
 #define NESTED_SYSCALL_SLICE     16384ULL
@@ -880,6 +882,85 @@ static inline uint64_t handle_ipc(registers_t *regs) {
     }
 }
 
+static inline uint64_t handle_net(registers_t *regs) {
+    static const uint8_t gateway_mac[6] = {
+        0x52, 0x55, 0x0A, 0x00, 0x02, 0x02
+    };
+
+    switch (regs->rdi) {
+        case NET_PING: {
+            uint8_t address[4];
+            uint32_t timeout_ms = (uint32_t)regs->rdx;
+            if (timeout_ms == 0 || timeout_ms > NET_TIMEOUT_LIMIT_MS) {
+                return ERR_INVAL;
+            }
+            if (!copy_from_user(address, (const void *)regs->rsi, sizeof(address))) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)(int64_t)net_ping_ipv4(address, timeout_ms);
+        }
+
+        case NET_TCP_CONNECT: {
+            uint8_t address[4];
+            uint64_t port = regs->rdx;
+            uint64_t timeout_ms = regs->r10;
+            if (port == 0 || port > UINT16_MAX ||
+                timeout_ms == 0 || timeout_ms > NET_TIMEOUT_LIMIT_MS) {
+                return ERR_INVAL;
+            }
+            if (!copy_from_user(address, (const void *)regs->rsi, sizeof(address))) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)(int64_t)tcp_connect(
+                address, gateway_mac, (uint16_t)port, (uint32_t)timeout_ms);
+        }
+
+        case NET_TCP_SEND: {
+            uint64_t length = regs->rdx;
+            if (length > NET_IO_LIMIT) {
+                return ERR_INVAL;
+            }
+            if (length == 0) {
+                return (uint64_t)(int64_t)tcp_send(NULL, 0);
+            }
+            uint8_t buffer[NET_IO_LIMIT];
+            if (!copy_from_user(buffer, (const void *)regs->rsi, (size_t)length)) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)(int64_t)tcp_send(buffer, (uint16_t)length);
+        }
+
+        case NET_TCP_RECV: {
+            uint64_t capacity = regs->rdx;
+            uint64_t timeout_ms = regs->r10;
+            if (capacity == 0 || capacity > NET_IO_LIMIT ||
+                timeout_ms == 0 || timeout_ms > NET_TIMEOUT_LIMIT_MS) {
+                return ERR_INVAL;
+            }
+            if (!is_valid_user_ptr((const void *)regs->rsi, (size_t)capacity)) {
+                return ERR_BAD_PTR;
+            }
+            uint8_t buffer[NET_IO_LIMIT];
+            int received = tcp_recv(buffer, (uint16_t)capacity, (uint32_t)timeout_ms);
+            if (received <= 0) {
+                return (uint64_t)(int64_t)received;
+            }
+            if (!copy_to_user((void *)regs->rsi, buffer, (size_t)received)) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)received;
+        }
+
+        case NET_TCP_CLOSE: {
+            tcp_close();
+            return 0;
+        }
+
+        default:
+            return ERR_UNKNOWN_OPCODE;
+    }
+}
+
 static inline uint64_t handle_proc(registers_t *regs) {
     uint64_t op = regs->rdi;
 
@@ -1007,6 +1088,10 @@ uint64_t syscall_handler(registers_t *regs) {
 
         case PROC: {
             return handle_proc(regs);
+        }
+
+        case NET: {
+            return handle_net(regs);
         }
 
         default: {

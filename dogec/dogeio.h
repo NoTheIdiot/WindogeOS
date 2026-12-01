@@ -97,6 +97,37 @@ static inline int print_str(const char *s) {
     return doge_is_err(res) ? -1 : (int)res;
 }
 
+static inline int net_ping_ipv4(const uint8_t address[4], uint32_t timeout_ms) {
+    if (!address || timeout_ms == 0) return -1;
+    uint64_t res = root_net(NET_PING, address, (uint64_t)timeout_ms);
+    return doge_is_err(res) ? -1 : (int)res;
+}
+
+static inline int tcp_connect(const uint8_t address[4], uint16_t port,
+                              uint32_t timeout_ms) {
+    if (!address || port == 0 || timeout_ms == 0) return -1;
+    uint64_t res = root_net(NET_TCP_CONNECT, address,
+                            (uint64_t)port, (uint64_t)timeout_ms);
+    return doge_is_err(res) ? -1 : (int)res;
+}
+
+static inline int tcp_send(const void *buffer, uint16_t length) {
+    if (!buffer && length != 0) return -1;
+    uint64_t res = root_net(NET_TCP_SEND, buffer, (uint64_t)length);
+    return doge_is_err(res) ? -1 : (int)res;
+}
+
+static inline int tcp_recv(void *buffer, uint16_t capacity, uint32_t timeout_ms) {
+    if (!buffer || capacity == 0 || timeout_ms == 0) return -1;
+    uint64_t res = root_net(NET_TCP_RECV, buffer, (uint64_t)capacity,
+                            (uint64_t)timeout_ms);
+    return doge_is_err(res) ? -1 : (int)res;
+}
+
+static inline void tcp_close(void) {
+    root_net(NET_TCP_CLOSE);
+}
+
 static inline int getkey(void) {
     uint64_t res = root_console(TEXT_GETKEY);
     if (doge_is_err(res)) return -1;
