@@ -3,9 +3,44 @@
 
 #define SYSTEM_DIR_PATH "/system"
 #define USERS_DB_PATH   "/system/accounts"
+#define USERS_DIR_PATH  "/users"
 
 static user_t user_table[MAX_USERS];
 static uint8_t current_uid = USER_INVALID;
+
+static int valid_username(const char *username) {
+    if (!username || !username[0] ||
+        (username[0] == '.' &&
+         (username[1] == '\0' ||
+          (username[1] == '.' && username[2] == '\0')))) {
+        return 0;
+    }
+
+    size_t length = 0;
+    while (username[length]) {
+        unsigned char ch = (unsigned char)username[length];
+        if (length >= MAX_USERNAME - 1 || ch < 32 || ch == '/' || ch == '\\') {
+            return 0;
+        }
+        length++;
+    }
+    return 1;
+}
+
+static int ensure_user_home(const char *username) {
+    if (!valid_username(username)) return -1;
+
+    if (!fs_exists(USERS_DIR_PATH) && fs_mkdir(USERS_DIR_PATH) != 0) {
+        return -1;
+    }
+
+    char path[sizeof(USERS_DIR_PATH) + MAX_USERNAME];
+    strcpy(path, USERS_DIR_PATH);
+    strcat(path, "/");
+    strcat(path, username);
+    if (fs_exists(path)) return 0;
+    return fs_mkdir(path);
+}
 
 static uint64_t hash_password(const char *pw) {
     uint64_t h = 14695981039346656037ULL;
@@ -52,6 +87,13 @@ void users_init(void) {
         strcpy(user_table[0].username, "admin");
         user_table[0].pass_hash = hash_password("admin");
         save_users_db();
+    }
+
+    for (int i = 0; i < MAX_USERS; i++) {
+        if (user_table[i].active && ensure_user_home(user_table[i].username) != 0) {
+            printf("\n[account] failed to create home for '%s'\n",
+                   user_table[i].username);
+        }
     }
 }
 
@@ -100,7 +142,7 @@ const char *user_current_name(void) {
 }
 
 int user_add(const char *username, const char *password, uint8_t is_admin) {
-    if (!username || !password || username[0] == '\0') {
+    if (!valid_username(username) || !password) {
         printf("\n[dbg] user_add: bad args\n");
         return -1;
     }
@@ -117,12 +159,22 @@ int user_add(const char *username, const char *password, uint8_t is_admin) {
             user_table[i].active    = 1;
             user_table[i].uid       = (uint8_t)i;
             user_table[i].is_admin  = is_admin ? 1 : 0;
-            strncpy(user_table[i].username, username, MAX_USERNAME - 1);
-            user_table[i].username[MAX_USERNAME - 1] = '\0';
+            strcpy(user_table[i].username, username);
             user_table[i].pass_hash = hash_password(password);
 
             int w = save_users_db();
             printf("\n[dbg] user_add: slot=%d save_users_db=%d\n", i, w);
+            if (w != 0) {
+                memset(&user_table[i], 0, sizeof(user_t));
+                return -4;
+            }
+            if (ensure_user_home(user_table[i].username) != 0) {
+                memset(&user_table[i], 0, sizeof(user_t));
+                if (save_users_db() != 0) {
+                    printf("\n[account] failed to roll back user database\n");
+                }
+                return -4;
+            }
             return i;
         }
     }

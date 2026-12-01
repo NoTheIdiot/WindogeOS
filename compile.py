@@ -24,6 +24,7 @@ LIMINE_UEFI_CD = os.path.join(BIN_DIR, "limine-uefi-cd.bin")
 
 hdd_size_mib = 6
 BOOT_PARTITION_SIZE_MIB = 1
+PACKAGED_PROGRAMS = ("vi", "spreadsheet", "archive")
 
 qemu_config = {
     "memory": "24M",
@@ -138,31 +139,35 @@ def find_clang():
 
 def clean_build_artifacts():
     removed = []
+
+    def remove_if_untracked(path):
+        if not os.path.lexists(path):
+            return
+        result = subprocess.run(
+            ["git", "ls-files", "--", path],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        if result.stdout.strip():
+            print(f"[CLEAN] Preserving tracked path: {path}")
+            return
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+        removed.append(path)
+
     for path in (
         "kernel.elf",
         f"{boot_image_config['name']}.img",
-        "qemu.log",
-        "windoge.log",
-        "net.pcap",
     ):
-        if os.path.isfile(path) or os.path.islink(path):
-            os.remove(path)
-            removed.append(path)
+        remove_if_untracked(path)
 
     for root in ("kernel", "programs"):
-        if not os.path.isdir(root):
-            continue
-        for name in os.listdir(root):
-            if name.startswith("bin-"):
-                path = os.path.join(root, name)
-                if os.path.isdir(path):
-                    shutil.rmtree(path, ignore_errors=True)
-                    removed.append(path)
+        remove_if_untracked(os.path.join(root, f"bin-{architecture}"))
 
-    cache_dir = "__pycache__"
-    if os.path.isdir(cache_dir):
-        shutil.rmtree(cache_dir, ignore_errors=True)
-        removed.append(cache_dir)
+    remove_if_untracked("__pycache__")
 
     if removed:
         print("[CLEAN] Removed:")
@@ -755,7 +760,11 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
 
     for bin_path in user_binaries:
         if os.path.isfile(bin_path):
-            add_file(directories["programs"], os.path.basename(bin_path), bin_path)
+            program_name = os.path.basename(bin_path)
+            if program_name in PACKAGED_PROGRAMS:
+                add_file(directories["programs"], f"{program_name}.pkg", bin_path)
+            else:
+                add_file(directories["programs"], program_name, bin_path)
     for bin_path in system_binaries:
         if os.path.isfile(bin_path):
             add_file(directories["system"], os.path.basename(bin_path), bin_path)
@@ -877,7 +886,8 @@ def generate_hdd_image(include_cc_test=False):
             shutil.copyfileobj(src_file, dst_file)
 
         for bin_path in user_binaries:
-            if os.path.isfile(bin_path):
+            if (os.path.isfile(bin_path) and
+                    os.path.basename(bin_path) not in PACKAGED_PROGRAMS):
                 injected_programs.append(os.path.basename(bin_path))
         for bin_path in system_binaries:
             if os.path.isfile(bin_path):
@@ -901,6 +911,11 @@ def generate_hdd_image(include_cc_test=False):
             print(f"SYSTEM > {sys_item}")
     else:
         print("  (No system programs found/injected)")
+
+    print("Things injected as packages to /programs:")
+    for package in PACKAGED_PROGRAMS:
+        if any(os.path.basename(path) == package for path in user_binaries):
+            print(f"PACKAGE > {package}")
 
     print(f"[SUCCESS] Disk image generated successfully: {img_target}")
 

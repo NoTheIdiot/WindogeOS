@@ -4,12 +4,15 @@
 #include "stdint.h"
 #include "bool.h"
 #include "stddef.h"
+#include "string.h"
 #include "root.h"
 
 #define KEY_RIGHT 0x80
 #define KEY_LEFT  0x81
 #define KEY_DOWN  0x82
 #define KEY_UP    0x83
+#define KEY_F1    0x84
+#define KEY_F2    0x85
 
 #define KEY_CTRL_S 19
 #define KEY_CTRL_Q 17
@@ -200,12 +203,12 @@ static inline int fs_stat(const char *filename, doge_fs_stat_t *st) {
 }
 
 static inline bool fs_exists(const char *filename) {
-    doge_fs_stat_t st = {0};
+    doge_fs_stat_t st;
     return fs_stat(filename, &st) == 0;
 }
 
 static inline int64_t fs_size(const char *filename) {
-    doge_fs_stat_t st = {0};
+    doge_fs_stat_t st;
     if (fs_stat(filename, &st) != 0) return -1;
     return (int64_t)st.size;
 }

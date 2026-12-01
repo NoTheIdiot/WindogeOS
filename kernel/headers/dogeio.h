@@ -494,6 +494,8 @@ int     user_passwd(const char *username, const char *new_password);
 #define KEY_LEFT  0x81
 #define KEY_DOWN  0x82
 #define KEY_UP    0x83
+#define KEY_F1    0x84
+#define KEY_F2    0x85
 
 // power acpi
 void reboot(void);

@@ -423,7 +423,8 @@ static int b_help(int argc, char **argv) {
     for (int i = 0; builtins[i].name != NULL; i++) {
         printf("  %s\n", builtins[i].usage);
     }
-    printf("External programs in %s are also executed automatically.\n", PROGRAMS_DIR);
+    printf("External programs in %s and /system are executed automatically.\n",
+           PROGRAMS_DIR);
     return 0;
 }
 
@@ -934,12 +935,17 @@ int execute(int argc, char **argv) {
             return run_program_file(prog_path, argc, argv);
         }
     } else {
-        size_t dir_len = strlen(PROGRAMS_DIR);
         size_t name_len = strlen(argv[0]);
-        if (dir_len + 1 + name_len + 1 <= sizeof(prog_path)) {
-            copy_str_bounded(prog_path, PROGRAMS_DIR, sizeof(prog_path));
+        const char *search_dirs[] = {PROGRAMS_DIR, "/system"};
+        for (size_t i = 0; i < sizeof(search_dirs) / sizeof(search_dirs[0]); i++) {
+            size_t dir_len = strlen(search_dirs[i]);
+            if (dir_len + 1 + name_len + 1 > sizeof(prog_path)) {
+                continue;
+            }
+            memcpy(prog_path, search_dirs[i], dir_len);
             prog_path[dir_len] = '/';
-            copy_str_bounded(prog_path + dir_len + 1, argv[0], sizeof(prog_path) - dir_len - 1);
+            copy_str_bounded(prog_path + dir_len + 1, argv[0],
+                             sizeof(prog_path) - dir_len - 1);
             int64_t prog_size = fs_size(prog_path);
             if (prog_size >= 0) {
                 return run(prog_path, (size_t)prog_size, argc, argv);
@@ -962,6 +968,38 @@ static void print_prompt(void) {
     print_str("> ");
 }
 
+static size_t read_shell_line(char *command, size_t capacity) {
+    size_t length = 0;
+    while (length + 1 < capacity) {
+        int key = getkey();
+        if (key == KEY_F1) {
+            putchar('\n');
+            b_help(0, NULL);
+            print_prompt();
+            printf("%s", command);
+        } else if (key == KEY_F2) {
+            putchar('\n');
+            history_print();
+            print_prompt();
+            printf("%s", command);
+        } else if (key == '\r' || key == '\n') {
+            putchar('\n');
+            break;
+        } else if (key == '\b' || key == 127) {
+            if (length > 0) {
+                command[--length] = '\0';
+                printf("\b \b");
+            }
+        } else if (key >= 32 && key <= 126) {
+            command[length++] = (char)key;
+            command[length] = '\0';
+            putchar((char)key);
+        }
+    }
+    command[length] = '\0';
+    return length;
+}
+
 void _start(void) {
     char command[CMD_BUF_SIZE];
     char *argv[MAX_ARGS];
@@ -970,9 +1008,7 @@ void _start(void) {
     while (1) {
         print_prompt();
         memset(command, 0, sizeof(command));
-        if (input(command, sizeof(command) - 1) < 0) {
-            continue;
-        }
+        read_shell_line(command, sizeof(command));
 
         clean_input_string(command);
         if (command[0] == '\0') {

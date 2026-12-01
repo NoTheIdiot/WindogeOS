@@ -10,6 +10,15 @@
 #define DEFAULT_SHELL_PATH "/programs/sh"
 #define MAX_SHELL_PATH 128
 
+static void enter_user_directory(void) {
+    char path[sizeof("/users/") + MAX_USERNAME];
+    strcpy(path, "/users/");
+    strcat(path, user_current_name());
+    if (fs_chdir(path) != 0) {
+        printf("[account] could not enter user directory: %s\n", path);
+    }
+}
+
 __attribute__((used, section(".limine_requests_start")))
 volatile uint64_t limine_request_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
@@ -270,6 +279,7 @@ static void login_screen(void) {
         input_masked("Password: ", password, sizeof(password), true);
 
         if (user_login(username, password) >= 0) {
+            enter_user_directory();
             printf("\n[\033[92m wow \033[0m] Logged in as %s\n\n", user_current_name());
             return;
         }
@@ -319,6 +329,7 @@ static void create_account_setup(void) {
             wait_for_next();
             continue;
         }
+        enter_user_directory();
 
         if (save_default_shell_config(selected_shell) < 0) {
             printf("\n[\033[91m bad \033[0m] Warning: failed to save %s\n", WINDOGE_CONFIG_PATH);

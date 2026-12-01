@@ -8,6 +8,7 @@
 #define IO_BUF_SIZE      4096
 #define TAIL_MAX_LINES   32
 #define MAX_SCRIPT_DEPTH 8
+#define COMMAND_HISTORY_SIZE 8
 
 typedef int (*cmd_fn_t)(int argc, char **argv, FILE *out);
 
@@ -18,6 +19,8 @@ typedef struct {
 } command_t;
 
 static int g_script_depth = 0;
+static char command_history[COMMAND_HISTORY_SIZE][MAX_LINE];
+static size_t command_history_count;
 
 static int cmd_ls(int argc, char **argv, FILE *out);
 static int cmd_cat(int argc, char **argv, FILE *out);
@@ -73,6 +76,30 @@ static void out_write(FILE *out, const char *str, size_t len) {
 static void out_str(FILE *out, const char *str) {
     if (!str) return;
     out_write(out, str, strlen(str));
+}
+
+static void remember_command(const char *line) {
+    if (!line || !*line ||
+        (command_history_count > 0 &&
+         strcmp(command_history[command_history_count - 1], line) == 0)) {
+        return;
+    }
+    if (command_history_count == COMMAND_HISTORY_SIZE) {
+        for (size_t i = 1; i < COMMAND_HISTORY_SIZE; i++) {
+            memcpy(command_history[i - 1], command_history[i], MAX_LINE);
+        }
+        command_history_count--;
+    }
+    strncpy(command_history[command_history_count], line, MAX_LINE - 1);
+    command_history[command_history_count][MAX_LINE - 1] = '\0';
+    command_history_count++;
+}
+
+static void print_command_history(void) {
+    puts("Recent commands:");
+    for (size_t i = 0; i < command_history_count; i++) {
+        printf("  %u  %s\n", (unsigned)(i + 1), command_history[i]);
+    }
 }
 
 static char *trim_leading_ws(char *s) {
@@ -540,7 +567,49 @@ static int cmd_help(int argc, char **argv, FILE *out) {
         out_str(out, help_buf);
     }
     out_str(out, "Supports quoted strings, escape sequences (\\n, \\t), and '>' / '>>' redirection.\n");
+    out_str(out, "F1 shows help; F2 shows recent commands.\n");
     return 0;
+}
+
+static void print_shell_prompt(void) {
+    char cwd[FILENAME_MAX];
+    memset(cwd, 0, sizeof(cwd));
+    if (fs_get_dir(cwd, sizeof(cwd)) == 0) {
+        printf("%s $ ", cwd);
+    } else {
+        printf("$ ");
+    }
+}
+
+static void read_shell_line(char *line, size_t capacity) {
+    size_t length = 0;
+    while (length + 1 < capacity) {
+        int key = getkey();
+        if (key == KEY_F1) {
+            putchar('\n');
+            cmd_help(0, NULL, stdout);
+            print_shell_prompt();
+            printf("%s", line);
+        } else if (key == KEY_F2) {
+            putchar('\n');
+            print_command_history();
+            print_shell_prompt();
+            printf("%s", line);
+        } else if (key == '\r' || key == '\n') {
+            putchar('\n');
+            break;
+        } else if (key == '\b' || key == 127) {
+            if (length > 0) {
+                line[--length] = '\0';
+                printf("\b \b");
+            }
+        } else if (key >= 32 && key <= 126) {
+            line[length++] = (char)key;
+            line[length] = '\0';
+            putchar((char)key);
+        }
+    }
+    line[length] = '\0';
 }
 
 static int cmd_exit(int argc, char **argv, FILE *out) {
@@ -666,11 +735,30 @@ static int eval_line(char *line) {
     if (cmd) {
         status = cmd->fn(argc, argv, out);
     } else {
-        int64_t fsize = fs_size(argv[0]);
+        char program_path[FILENAME_MAX];
+        bool explicit_path = false;
+        for (const char *p = argv[0]; *p; p++) {
+            if (*p == '/') {
+                explicit_path = true;
+                break;
+            }
+        }
+
+        if (explicit_path) {
+            strncpy(program_path, argv[0], sizeof(program_path) - 1);
+            program_path[sizeof(program_path) - 1] = '\0';
+        } else {
+            snprintf(program_path, sizeof(program_path), "/programs/%s", argv[0]);
+        }
+        int64_t fsize = fs_size(program_path);
+        if (fsize <= 0 && !explicit_path) {
+            snprintf(program_path, sizeof(program_path), "/system/%s", argv[0]);
+            fsize = fs_size(program_path);
+        }
         if (fsize <= 0) {
             printf("sh: command not found: %s\n", argv[0]);
             status = -1;
-        } else if (run(argv[0], (size_t)fsize, argc, argv) < 0) {
+        } else if (run(program_path, (size_t)fsize, argc, argv) < 0) {
             printf("sh: failed to execute '%s'\n", argv[0]);
             status = -1;
         }
@@ -684,23 +772,15 @@ static int eval_line(char *line) {
 
 void _start(void) {
     char line[MAX_LINE];
-    char cwd[FILENAME_MAX];
 
     puts("WindogeOS SH. Type 'help' for commands.");
 
     while (1) {
-        memset(cwd, 0, sizeof(cwd));
-        if (fs_get_dir(cwd, sizeof(cwd)) == 0) {
-            printf("%s $ ", cwd);
-        } else {
-            printf("$ ");
-        }
+        print_shell_prompt();
 
         memset(line, 0, sizeof(line));
-        if (input(line, sizeof(line) - 1) < 0) {
-            puts("\nInput error.");
-            continue;
-        }
+        read_shell_line(line, sizeof(line));
+        remember_command(line);
         eval_line(line);
     }
 }

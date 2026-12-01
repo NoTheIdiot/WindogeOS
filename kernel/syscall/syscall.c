@@ -398,7 +398,7 @@ static inline uint64_t handle_text(registers_t *regs) {
                         pos--;
                         printf("\b \b");
                     }
-                } else {
+                } else if (c >= 32 && c <= 126) {
                     kbuf[pos++] = c;
                     putchar(c);
                 }

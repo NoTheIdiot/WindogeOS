@@ -4,6 +4,7 @@
 #include <limine.h>
 #include <io.h>
 #include <bool.h>
+#include <string.h>
 
 extern volatile struct limine_memmap_request memmap_request;
 extern volatile struct limine_hhdm_request hhdm_request;
@@ -166,9 +167,7 @@ uintptr_t create_pml4(void) {
     zero_page_4k(new_pml4);
 
     /* Share higher-half kernel mappings (PML4 entries 256..511); keep lower half private */
-    for (size_t i = 256; i < 512; i++) {
-        new_pml4[i] = kernel_pml4[i];
-    }
+    memcpy(&new_pml4[256], &kernel_pml4[256], 256 * sizeof(uint64_t));
 
     return phys & PAGE_ADDRESS_MASK;
 }
@@ -346,9 +345,7 @@ void init_vmm(void) {
 
     zero_page_4k(new_pml4);
 
-    for (size_t i = 256; i < 512; i++) {
-        new_pml4[i] = old_pml4[i];
-    }
+    memcpy(&new_pml4[256], &old_pml4[256], 256 * sizeof(uint64_t));
 
     set_cr3(kernel_pml4_phys);
 }
