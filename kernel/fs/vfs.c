@@ -172,6 +172,11 @@ int fs_write(char* filename, char* data, uint64_t size) {
     return append_file(&exfat_vol, filename, (uint8_t*)&nl, 1);
 }
 
+int fs_append_raw(char* filename, uint8_t* data, uint64_t size) {
+    if ((!data && size > 0) || !fs_check_access(filename, PERM_WRITE)) return -1;
+    return append_file(&exfat_vol, filename, data, size);
+}
+
 int fs_mkdir(char* path) {
     char parent[MAX_PATH_LEN];
     char target[MAX_PATH_LEN];

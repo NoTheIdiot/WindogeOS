@@ -103,6 +103,14 @@ static inline int net_ping_ipv4(const uint8_t address[4], uint32_t timeout_ms) {
     return doge_is_err(res) ? -1 : (int)res;
 }
 
+static inline int dns_resolve_ipv4(const char *hostname, uint8_t address[4],
+                                   uint32_t timeout_ms) {
+    if (!hostname || !address || timeout_ms == 0) return -1;
+    uint64_t res = root_net(NET_DNS_RESOLVE, hostname, address,
+                            (uint64_t)timeout_ms);
+    return doge_is_err(res) ? -1 : (int)res;
+}
+
 static inline int tcp_connect(const uint8_t address[4], uint16_t port,
                               uint32_t timeout_ms) {
     if (!address || port == 0 || timeout_ms == 0) return -1;
@@ -151,6 +159,13 @@ static inline int64_t fs_read(const char *filename, void *buf, uint64_t size) {
 static inline int64_t fs_write(const char *filename, const void *buf, uint64_t size) {
     if (!filename || (!buf && size > 0)) return -1;
     uint64_t res = root_fs(FS_WRITE, filename, buf, size);
+    if (doge_is_err(res)) return -1;
+    return (int64_t)res;
+}
+
+static inline int64_t fs_append_raw(const char *filename, const void *buf, uint64_t size) {
+    if (!filename || (!buf && size > 0)) return -1;
+    uint64_t res = root_fs(FS_APPEND_RAW, filename, buf, size);
     if (doge_is_err(res)) return -1;
     return (int64_t)res;
 }

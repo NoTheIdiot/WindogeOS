@@ -337,6 +337,7 @@ int fs_mount(void);
 int fs_create(char* filename);
 int fs_read(char* filename, char* data, uint64_t size);
 int fs_write(char* filename, char* data, uint64_t size);
+int fs_append_raw(char* filename, uint8_t* data, uint64_t size);
 bool fs_exists(char *filename);
 int fs_write_force(char* filename, char* data, uint64_t size);
 int fs_list(char* path, fs_t* out, int max_entries);
@@ -627,6 +628,7 @@ void net_init(uintptr_t bar0_virt);
 int net_send(const void *data, uint16_t len);
 int net_recv(void *out_buf, uint16_t max_len);
 int net_ping_ipv4(const uint8_t dst_ip[4], uint32_t timeout_ms);
+int net_resolve_ipv4(const char *hostname, uint8_t address[4], uint32_t timeout_ms);
 int tcp_connect(const uint8_t dst_ip[4], const uint8_t dst_mac[6],
                 uint16_t dst_port, uint32_t timeout_ms);
 int tcp_send(const void *data, uint16_t len);

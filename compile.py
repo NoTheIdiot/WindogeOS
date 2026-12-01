@@ -970,7 +970,7 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
                     )
                 print(decoded_output)
                 if test_commands:
-                    print("[SUCCESS] In-OS cc smoke test passed")
+                    print("[SUCCESS] In-OS test passed")
                 else:
                     print("[SUCCESS] QEMU network boot test passed")
             else:
@@ -1013,8 +1013,8 @@ if __name__ == "__main__":
     elif requested_action == "test-net":
         generate_hdd_image()
         execute_qemu_hdd(
-            boot_output_marker="NET_TEST_OK",
-            boot_failure_marker="NET_TEST_FAILED",
+            test_commands=["/programs/nettest"],
+            expected_output="NET_TEST_OK",
             timeout_seconds=120,
         )
     else:

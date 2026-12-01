@@ -9,6 +9,21 @@
 #define NUM_TX_DESC     32
 #define PKT_BUF_SIZE    2048
 
+typedef struct __attribute__((packed)) {
+    uint8_t dst[6];
+    uint8_t src[6];
+    uint16_t ethertype;
+    uint16_t htype;
+    uint16_t ptype;
+    uint8_t hlen;
+    uint8_t plen;
+    uint16_t oper;
+    uint8_t sha[6];
+    uint8_t spa[4];
+    uint8_t tha[6];
+    uint8_t tpa[4];
+} net_arp_packet_t;
+
 extern volatile struct limine_hhdm_request hhdm_request;
 
 static inline void *phys_to_virt(uint64_t phys) {
@@ -23,6 +38,43 @@ static uint8_t *tx_buffers[NUM_TX_DESC];
 static uint16_t rx_cur = 0;
 static uint16_t tx_cur = 0;
 uint8_t net_mac[6];
+
+static uint16_t net_bswap16(uint16_t value) {
+    return (uint16_t)((value << 8) | (value >> 8));
+}
+
+static int net_handle_arp_request(const uint8_t *frame, uint16_t len) {
+    if (len < sizeof(net_arp_packet_t)) {
+        return 0;
+    }
+
+    const net_arp_packet_t *request = (const net_arp_packet_t *)frame;
+    static const uint8_t guest_ip[4] = { 10, 0, 2, 15 };
+    if (net_bswap16(request->ethertype) != 0x0806 ||
+        net_bswap16(request->htype) != 1 ||
+        net_bswap16(request->ptype) != 0x0800 ||
+        request->hlen != 6 || request->plen != 4 ||
+        net_bswap16(request->oper) != 1 ||
+        memcmp(request->tpa, guest_ip, sizeof(guest_ip)) != 0) {
+        return 0;
+    }
+
+    net_arp_packet_t reply;
+    memcpy(reply.dst, request->src, sizeof(reply.dst));
+    memcpy(reply.src, net_mac, sizeof(reply.src));
+    reply.ethertype = net_bswap16(0x0806);
+    reply.htype = net_bswap16(1);
+    reply.ptype = net_bswap16(0x0800);
+    reply.hlen = 6;
+    reply.plen = 4;
+    reply.oper = net_bswap16(2);
+    memcpy(reply.sha, net_mac, sizeof(reply.sha));
+    memcpy(reply.spa, guest_ip, sizeof(reply.spa));
+    memcpy(reply.tha, request->sha, sizeof(reply.tha));
+    memcpy(reply.tpa, request->spa, sizeof(reply.tpa));
+    int rc = net_send(&reply, sizeof(reply));
+    return rc < 0 ? rc : 1;
+}
 
 static uint16_t eeprom_read(uint8_t addr) {
     mmio_write32(mmio_base + NET_EERD, ((uint32_t)addr << 8) | 1);
@@ -205,20 +257,23 @@ int net_send(const void *data, uint16_t len) {
 }
 
 int net_recv(void *out_buf, uint16_t max_len) {
-    if (!mmio_base) return -1;
+    if (!mmio_base || !out_buf || max_len == 0) return -1;
     if (!(rx_ring[rx_cur].status & RXD_STAT_DD)) return 0;
 
     io_barrier();
     uint16_t len = rx_ring[rx_cur].length;
-    if (len > max_len) len = max_len;
-    memcpy(out_buf, rx_buffers[rx_cur], len);
+    int arp_result = net_handle_arp_request(rx_buffers[rx_cur], len);
+    if (arp_result == 0) {
+        if (len > max_len) len = max_len;
+        memcpy(out_buf, rx_buffers[rx_cur], len);
+    }
 
     rx_ring[rx_cur].status = 0;
     uint16_t old_cur = rx_cur;
     rx_cur = (rx_cur + 1) % NUM_RX_DESC;
     mmio_write32(mmio_base + NET_RDT, old_cur);
 
-    return len;
+    return arp_result < 0 ? arp_result : (arp_result ? 0 : len);
 }
 
 void net_irq_handler(void) {

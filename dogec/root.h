@@ -47,7 +47,8 @@ enum {
     FS_STAT   = 0x05,
     FS_LISTDIR = 0x06,
     FS_CHDIR  = 0x07,
-    FS_GETDIR = 0x08
+    FS_GETDIR = 0x08,
+    FS_APPEND_RAW = 0x09
 };
 
 enum {
@@ -60,7 +61,8 @@ enum {
     NET_TCP_CONNECT = 0x02,
     NET_TCP_SEND = 0x03,
     NET_TCP_RECV = 0x04,
-    NET_TCP_CLOSE = 0x05
+    NET_TCP_CLOSE = 0x05,
+    NET_DNS_RESOLVE = 0x06
 };
 
 enum {
@@ -312,6 +314,14 @@ static inline uint64_t root_fs(uint32_t opcode, ...) {
             ret = syscall_4(FS, FS_WRITE, (uint64_t)filename, (uint64_t)buf, size);
             break;
         }
+        case FS_APPEND_RAW: {
+            const char *filename = va_arg(args, const char *);
+            const void *buf = va_arg(args, const void *);
+            uint64_t size = va_arg(args, uint64_t);
+            ret = syscall_4(FS, FS_APPEND_RAW, (uint64_t)filename,
+                            (uint64_t)buf, size);
+            break;
+        }
         case FS_CREATE: {
             const char *filename = va_arg(args, const char *);
             ret = syscall_2(FS, FS_CREATE, (uint64_t)filename);
@@ -521,6 +531,14 @@ static inline uint64_t root_net(uint32_t opcode, ...) {
         }
         case NET_TCP_CLOSE: {
             ret = syscall_1(NET, NET_TCP_CLOSE);
+            break;
+        }
+        case NET_DNS_RESOLVE: {
+            const char *hostname = va_arg(args, const char *);
+            uint8_t *address = va_arg(args, uint8_t *);
+            uint64_t timeout_ms = va_arg(args, uint64_t);
+            ret = syscall_4(NET, NET_DNS_RESOLVE, (uint64_t)hostname,
+                            (uint64_t)address, timeout_ms);
             break;
         }
         default:

@@ -41,7 +41,8 @@ enum {
     FS_STAT   = 0x05,
     FS_LISTDIR = 0x06,
     FS_CHDIR  = 0x07,
-    FS_GETDIR = 0x08
+    FS_GETDIR = 0x08,
+    FS_APPEND_RAW = 0x09
 };
 
 enum {
@@ -54,7 +55,8 @@ enum {
     NET_TCP_CONNECT = 2,
     NET_TCP_SEND = 3,
     NET_TCP_RECV = 4,
-    NET_TCP_CLOSE = 5
+    NET_TCP_CLOSE = 5,
+    NET_DNS_RESOLVE = 6
 };
 
 enum {

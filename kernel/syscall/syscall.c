@@ -600,6 +600,29 @@ static inline uint64_t handle_fs(registers_t *regs) {
             return (res == 0) ? size : ERR_INVAL;
         }
 
+        case FS_APPEND_RAW: {
+            const char *user_filename = (const char *)regs->rsi;
+            const uint8_t *user_buffer = (const uint8_t *)regs->rdx;
+            uint64_t size = regs->r10;
+
+            char kfilename[USER_PATH_LIMIT];
+            if (!copy_str_from_user(kfilename, user_filename, sizeof(kfilename))) {
+                return ERR_BAD_PTR;
+            }
+            if (size > USER_IO_LIMIT ||
+                (size > 0 && !is_valid_user_ptr(user_buffer, size))) {
+                return ERR_INVAL;
+            }
+
+            static uint8_t kbuf[USER_IO_LIMIT];
+            if (size > 0 && !copy_from_user(kbuf, user_buffer, size)) {
+                return ERR_BAD_PTR;
+            }
+
+            int res = fs_append_raw(kfilename, kbuf, size);
+            return (res == 0) ? size : ERR_INVAL;
+        }
+
         case FS_CREATE: {
             const char *user_filename = (const char *)regs->rsi;
 
@@ -898,6 +921,26 @@ static inline uint64_t handle_net(registers_t *regs) {
                 return ERR_BAD_PTR;
             }
             return (uint64_t)(int64_t)net_ping_ipv4(address, timeout_ms);
+        }
+
+        case NET_DNS_RESOLVE: {
+            char hostname[256];
+            uint8_t address[4];
+            uint32_t timeout_ms = (uint32_t)regs->r10;
+            if (timeout_ms == 0 || timeout_ms > NET_TIMEOUT_LIMIT_MS) {
+                return ERR_INVAL;
+            }
+            if (!copy_str_from_user(hostname, (const char *)regs->rsi,
+                                    sizeof(hostname)) ||
+                !is_valid_user_ptr((const void *)regs->rdx, sizeof(address))) {
+                return ERR_BAD_PTR;
+            }
+            int rc = net_resolve_ipv4(hostname, address, timeout_ms);
+            if (rc != 0) {
+                return (uint64_t)(int64_t)rc;
+            }
+            return copy_to_user((void *)regs->rdx, address, sizeof(address))
+                ? 0 : ERR_BAD_PTR;
         }
 
         case NET_TCP_CONNECT: {
