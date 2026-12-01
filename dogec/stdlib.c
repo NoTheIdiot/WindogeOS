@@ -136,7 +136,8 @@ void *realloc(void *ptr, size_t size) {
 
 _Noreturn void exit(int status) {
   syscall_2(DOGE, DOGE_EXIT, (uint64_t)status);
-  __builtin_unreachable();
+  for (;;) {
+  }
 }
 
 _Noreturn void abort(void) {

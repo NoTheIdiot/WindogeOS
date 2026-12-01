@@ -4,23 +4,25 @@
 
 #define CC_ALLOC_CHUNK 65536
 
-static char *cc_heap;
-static size_t cc_heap_used;
-static size_t cc_heap_capacity;
+typedef struct CCHeapSegment CCHeapSegment;
+struct CCHeapSegment {
+  CCHeapSegment *next;
+  size_t used;
+  size_t capacity;
+};
+
+static CCHeapSegment *cc_heap_segment;
 
 char *cc_alloc_raw(size_t n) {
-  if (n > (size_t)-1 - 31)
+  if (n > (size_t)-1 - sizeof(CCHeapSegment) - 31)
     return NULL;
 
   size_t payload = (n + 15) & ~(size_t)15;
   size_t total = payload + 16;
-  if (total < 16)
-    return NULL;
-
-  if (total > cc_heap_capacity - cc_heap_used) {
-    size_t grow = total - (cc_heap_capacity - cc_heap_used);
-    if (grow < CC_ALLOC_CHUNK)
-      grow = CC_ALLOC_CHUNK;
+  if (!cc_heap_segment ||
+      total > cc_heap_segment->capacity - cc_heap_segment->used) {
+    size_t required = total + sizeof(CCHeapSegment);
+    size_t grow = required > CC_ALLOC_CHUNK ? required : CC_ALLOC_CHUNK;
     if (grow > (size_t)-1 - (CC_ALLOC_CHUNK - 1))
       return NULL;
     grow = (grow + CC_ALLOC_CHUNK - 1) & ~(size_t)(CC_ALLOC_CHUNK - 1);
@@ -30,18 +32,18 @@ char *cc_alloc_raw(size_t n) {
     char *block = sbrk((int64_t)grow);
     if (doge_is_err((uint64_t)block))
       return NULL;
-    if (!cc_heap) {
-      cc_heap = block;
-    } else if (block != cc_heap + cc_heap_capacity) {
-      return NULL;
-    }
-    cc_heap_capacity += grow;
+    CCHeapSegment *segment = (CCHeapSegment *)block;
+    segment->next = cc_heap_segment;
+    segment->used = (sizeof(CCHeapSegment) + 15) & ~(size_t)15;
+    segment->capacity = grow - segment->used;
+    cc_heap_segment = segment;
   }
 
-  size_t *header = (size_t *)(cc_heap + cc_heap_used);
+  size_t *header = (size_t *)((char *)cc_heap_segment +
+                              cc_heap_segment->used);
   header[0] = n;
   header[1] = 0x4343414c4c4f4341ULL;
-  cc_heap_used += total;
+  cc_heap_segment->used += total;
   return (char *)(header + 2);
 }
 

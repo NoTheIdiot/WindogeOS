@@ -4,6 +4,8 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import select
+import time
 
 architecture = os.environ.get("ARCH", "x86_64")
 firmware_mode = os.environ.get("FIRMWARE", "BIOS").upper()
@@ -152,9 +154,7 @@ def compile_kernel_binary():
         sys.exit(1)
 
     obj_dir = os.path.abspath(f"kernel/bin-{architecture}")
-    if os.path.exists(obj_dir):
-        shutil.rmtree(obj_dir, ignore_errors=True)
-    os.makedirs(obj_dir, exist_ok=True)
+    replace_build_directory(obj_dir)
     kernel_output = os.path.abspath("kernel.elf")
 
     kernel_src_dir = os.path.abspath("kernel")
@@ -407,8 +407,7 @@ def compile_userland_programs():
     system_binaries = []
 
     out_dir = os.path.abspath(f"programs/bin-{architecture}")
-    if os.path.exists(out_dir):
-        shutil.rmtree(out_dir, ignore_errors=True)
+    replace_build_directory(out_dir)
     sys_out_dir = os.path.join(out_dir, "system")
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(sys_out_dir, exist_ok=True)
@@ -510,7 +509,209 @@ def cleanup_kernel_elf():
         os.remove("kernel.elf")
 
 
-def generate_hdd_image():
+def replace_build_directory(path):
+    if not os.path.lexists(path):
+        os.makedirs(path)
+        return
+
+    try:
+        shutil.rmtree(path)
+    except (PermissionError, OSError):
+        replacement = f"{path}.root-owned-{os.getpid()}"
+        os.rename(path, replacement)
+        os.makedirs(path)
+
+
+def exfat_name_hash(name):
+    name = name.upper()
+    checksum = 0
+    for byte in name.encode("utf-16le")[::2]:
+        checksum = ((checksum & 1) * 0x8000 + (checksum >> 1) + byte) & 0xffff
+    return checksum
+
+
+def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
+                             include_cc_test, architecture):
+    run_command(["mkfs.exfat", "-L", "WINDOGEOS", partition_path],
+                env=os.environ.copy())
+
+    image = bytearray(open(partition_path, "rb").read())
+    sector_size = 1 << image[108]
+    sectors_per_cluster = 1 << image[109]
+    cluster_size = sector_size * sectors_per_cluster
+    fat_offset = struct.unpack_from("<I", image, 80)[0] * sector_size
+    heap_offset = struct.unpack_from("<I", image, 88)[0] * sector_size
+    cluster_count = struct.unpack_from("<I", image, 92)[0]
+    root_cluster = struct.unpack_from("<I", image, 96)[0]
+
+    def cluster_offset(cluster):
+        return heap_offset + (cluster - 2) * cluster_size
+
+    def read_cluster(cluster):
+        start = cluster_offset(cluster)
+        return image[start:start + cluster_size]
+
+    def write_cluster(cluster, data):
+        start = cluster_offset(cluster)
+        image[start:start + len(data)] = data
+
+    def find_free_cluster():
+        root_data = read_cluster(root_cluster)
+        bitmap_cluster = None
+        for offset in range(0, cluster_size, 32):
+            entry_type = root_data[offset]
+            if entry_type == 0x81:
+                bitmap_cluster = struct.unpack_from("<I", root_data, offset + 20)[0]
+                break
+        if bitmap_cluster is None:
+            raise RuntimeError("exFAT allocation bitmap not found")
+
+        bitmap_size = ((cluster_count + 7) // 8)
+        bitmap = bytearray()
+        current = bitmap_cluster
+        while len(bitmap) < bitmap_size:
+            chunk = read_cluster(current)
+            bitmap.extend(chunk[:min(len(chunk), bitmap_size - len(bitmap))])
+            current = struct.unpack_from("<I", image,
+                                         fat_offset + current * 4)[0]
+
+        for cluster_index in range(cluster_count):
+            byte_index = cluster_index // 8
+            bit_index = cluster_index % 8
+            if not (bitmap[byte_index] & (1 << bit_index)):
+                bitmap[byte_index] |= 1 << bit_index
+                remaining = bitmap_size
+                current = bitmap_cluster
+                while remaining:
+                    chunk = bytearray(read_cluster(current))
+                    count = min(cluster_size, remaining)
+                    chunk[:count] = bitmap[len(bitmap) - remaining:
+                                           len(bitmap) - remaining + count]
+                    write_cluster(current, chunk)
+                    remaining -= count
+                    current = struct.unpack_from("<I", image,
+                                                 fat_offset + current * 4)[0]
+                return cluster_index + 2
+        raise RuntimeError("exFAT partition has no free clusters")
+
+    def add_entry(directory_cluster, entries, size_hint=0):
+        while True:
+            data = bytearray(read_cluster(directory_cluster))
+            free_offset = None
+            for offset in range(0, cluster_size, 32):
+                if data[offset] in (0x00, 0x05):
+                    free_offset = offset
+                    break
+            if free_offset is not None:
+                data[free_offset:free_offset + len(entries)] = entries
+                write_cluster(directory_cluster, data)
+                return
+            new_cluster = find_free_cluster()
+            struct.pack_into("<I", image, fat_offset + directory_cluster * 4,
+                             new_cluster)
+            struct.pack_into("<I", image, fat_offset + new_cluster * 4,
+                             0xffffffff)
+            write_cluster(new_cluster, bytearray(cluster_size))
+
+    def add_directory(directory_cluster, name):
+        name_utf16 = name.encode("utf-16le")
+        name_length = len(name_utf16) // 2
+        cluster = find_free_cluster()
+        write_cluster(cluster, bytearray(cluster_size))
+        struct.pack_into("<I", image, fat_offset + cluster * 4, 0xffffffff)
+
+        entries = bytearray(4 * 32)
+        entries[0] = 0x85
+        entries[1] = 2
+        entries[2:4] = b"\0\0"
+        struct.pack_into("<H", entries, 4, 0x0010)
+        entries[32] = 0xc0
+        entries[33] = 0x03
+        entries[34] = 0
+        entries[35] = name_length
+        struct.pack_into("<H", entries, 36, exfat_name_hash(name))
+        struct.pack_into("<Q", entries, 40, cluster_size)
+        struct.pack_into("<I", entries, 52, cluster)
+        struct.pack_into("<Q", entries, 56, cluster_size)
+        entries[64] = 0xc1
+        entries[65] = 0x00
+        for index, code_unit in enumerate(name_utf16[:30]):
+            pass
+        name_units = name.encode("utf-16le")
+        for index in range(0, min(len(name_units), 30), 2):
+            code = struct.unpack_from("<H", name_units, index)[0]
+            struct.pack_into("<H", entries, 66 + index, code)
+        add_entry(directory_cluster, entries)
+        return cluster
+
+    def add_file(directory_cluster, name, source):
+        data = open(source, "rb").read()
+        cluster_count_needed = (len(data) + cluster_size - 1) // cluster_size
+        if cluster_count_needed == 0:
+            cluster_count_needed = 1
+        first_cluster = find_free_cluster()
+        cluster = first_cluster
+        for index in range(cluster_count_needed):
+            chunk = data[index * cluster_size:(index + 1) * cluster_size]
+            write_cluster(cluster, chunk + b"\0" * (cluster_size - len(chunk)))
+            struct.pack_into("<I", image, fat_offset + cluster * 4,
+                             0xffffffff)
+            if index + 1 < cluster_count_needed:
+                next_cluster = find_free_cluster()
+                struct.pack_into("<I", image, fat_offset + cluster * 4,
+                                 next_cluster)
+                cluster = next_cluster
+
+        name_units = name.encode("utf-16le")
+        name_length = len(name_units) // 2
+        entries_needed = 3
+        entries = bytearray(entries_needed * 32)
+        entries[0] = 0x85
+        entries[1] = entries_needed - 1
+        struct.pack_into("<H", entries, 4, 0x0020)
+        entries[32] = 0xc0
+        entries[33] = 0x03
+        entries[35] = name_length
+        struct.pack_into("<H", entries, 36, exfat_name_hash(name))
+        struct.pack_into("<Q", entries, 40, len(data))
+        struct.pack_into("<I", entries, 52, first_cluster)
+        struct.pack_into("<Q", entries, 56, len(data))
+        entries[64] = 0xc1
+        entries[65] = 0x00
+        for index in range(0, min(len(name_units), 30), 2):
+            code = struct.unpack_from("<H", name_units, index)[0]
+            struct.pack_into("<H", entries, 66 + index, code)
+        add_entry(directory_cluster, entries)
+
+    directories = {
+        "programs": add_directory(root_cluster, "programs"),
+        "system": add_directory(root_cluster, "system"),
+        "users": add_directory(root_cluster, "users"),
+        "include": add_directory(root_cluster, "include"),
+        "lib": add_directory(root_cluster, "lib"),
+    }
+
+    if include_cc_test:
+        add_file(directories["users"], "cc-smoke.c", "tests/cc-smoke.c")
+
+    for bin_path in user_binaries:
+        if os.path.isfile(bin_path):
+            add_file(directories["programs"], os.path.basename(bin_path), bin_path)
+    for bin_path in system_binaries:
+        if os.path.isfile(bin_path):
+            add_file(directories["system"], os.path.basename(bin_path), bin_path)
+    for header in sorted(os.listdir("dogec")):
+        if header.endswith(".h"):
+            add_file(directories["include"], header, os.path.join("dogec", header))
+
+    libc_obj = os.path.abspath(os.path.join("programs", f"bin-{architecture}", "libc.o"))
+    if os.path.isfile(libc_obj):
+        add_file(directories["lib"], "libc.o", libc_obj)
+    add_file(directories["lib"], "libc.c", os.path.join("dogec", "stdlib.c"))
+
+    with open(partition_path, "wb") as partition_file:
+        partition_file.write(image)
+def generate_hdd_image(include_cc_test=False):
     obj_dir = compile_kernel_binary()
     user_binaries, system_binaries = compile_userland_programs()
 
@@ -593,60 +794,38 @@ def generate_hdd_image():
     p2_offset_bytes = p2_start * 512
     p2_bytes_count = (p2_end - p2_start + 1) * 512
 
-    mnt_dir = tempfile.mkdtemp(prefix="windoge_p2_mnt_")
-
     injected_programs = []
     injected_systems = []
-
-    loop_dev = subprocess.check_output(
-        ["sudo", "losetup", "-f", "--show", "-o", str(p2_offset_bytes), "--sizelimit", str(p2_bytes_count), img_target],
-        text=True
-    ).strip()
+    partition_fd, partition_path = tempfile.mkstemp(
+        prefix="windoge-p2-", suffix=".img"
+    )
+    os.close(partition_fd)
 
     try:
-        run_command(["sudo", "mkfs.exfat", "-L", "WINDOGEOS", loop_dev], env=system_environment)
-        run_command(["sudo", "mount", loop_dev, mnt_dir], env=system_environment)
+        with open(partition_path, "wb") as partition_file:
+            partition_file.truncate(p2_bytes_count)
 
-        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/programs"], env=system_environment)
-        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/system"], env=system_environment)
-        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/users"], env=system_environment)
-        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/include"], env=system_environment)
-        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/lib"], env=system_environment)
+        inject_exfat_file_system(
+            partition_path,
+            user_binaries,
+            system_binaries,
+            include_cc_test,
+            architecture,
+        )
+
+        with open(partition_path, "rb") as src_file, open(img_target, "r+b") as dst_file:
+            dst_file.seek(p2_offset_bytes)
+            shutil.copyfileobj(src_file, dst_file)
 
         for bin_path in user_binaries:
-            if os.path.exists(bin_path):
-                prog_basename = os.path.basename(bin_path)
-                run_command(["sudo", "cp", bin_path, f"{mnt_dir}/programs/"], env=system_environment)
-                injected_programs.append(prog_basename)
-
+            if os.path.isfile(bin_path):
+                injected_programs.append(os.path.basename(bin_path))
         for bin_path in system_binaries:
-            if os.path.exists(bin_path):
-                sys_basename = os.path.basename(bin_path)
-                run_command(["sudo", "cp", bin_path, f"{mnt_dir}/system/"], env=system_environment)
-                injected_systems.append(sys_basename)
-
-        for header in sorted(os.listdir("dogec")):
-            if header.endswith(".h"):
-                run_command([
-                    "sudo", "cp", os.path.join("dogec", header),
-                    f"{mnt_dir}/include/{header}",
-                ], env=system_environment)
-
-        libc_obj = os.path.abspath(os.path.join("programs", f"bin-{architecture}", "libc.o"))
-        if os.path.isfile(libc_obj):
-            run_command(["sudo", "cp", libc_obj, f"{mnt_dir}/lib/libc.o"], env=system_environment)
-
-        print("[Partition 2 /programs Contents]:")
-        run_command(["sudo", "ls", "-la", f"{mnt_dir}/programs"], env=system_environment)
-        print("[Partition 2 /system Contents]:")
-        run_command(["sudo", "ls", "-la", f"{mnt_dir}/system"], env=system_environment)
-
-        run_command(["sudo", "sync"], env=system_environment)
+            if os.path.isfile(bin_path):
+                injected_systems.append(os.path.basename(bin_path))
     finally:
-        subprocess.run(["sudo", "umount", mnt_dir], check=False)
-        subprocess.run(["sudo", "losetup", "-d", loop_dev], check=False)
-        if os.path.exists(mnt_dir):
-            shutil.rmtree(mnt_dir, ignore_errors=True)
+        if os.path.exists(partition_path):
+            os.remove(partition_path)
 
     shutil.rmtree(obj_dir, ignore_errors=True)
 
@@ -667,7 +846,8 @@ def generate_hdd_image():
     print(f"[SUCCESS] Disk image generated successfully: {img_target}")
 
 
-def execute_qemu_hdd():
+def execute_qemu_hdd(test_commands=None, expected_output=None,
+                     timeout_seconds=0):
     img_target = f"{boot_image_config['name']}.img"
     if not os.path.exists(img_target):
         print(f"Error: Disk image '{img_target}' not found. Build it first using: python compile.py all-img")
@@ -677,20 +857,34 @@ def execute_qemu_hdd():
     if architecture == "x86_64" and len(machine_args) == 2 and machine_args[0] == "-M":
         machine_args[1] = f"{machine_args[1]},pcspk-audiodev=snd0"
 
+    capture_path = "net.pcap"
+    qemu_log_path = "qemu.log"
+    run_log_path = "windoge.log"
+    temporary_paths = []
+    if test_commands:
+        for suffix in [".pcap", ".qemu.log"]:
+            fd, path = tempfile.mkstemp(prefix="windoge-cc-test", suffix=suffix)
+            os.close(fd)
+            temporary_paths.append(path)
+        capture_path, qemu_log_path = temporary_paths
+        run_log_path = temporary_paths[1] + ".run"
+
     qemu_arguments = [
         f"qemu-system-{architecture}",
-        "-audiodev", "pa,id=snd0",
+        "-audiodev", "none,id=snd0",
     ] + machine_args + [
         "-device", "ahci,id=ahci",
         "-drive", f"id=disk,file={img_target},format=raw,if=none",
         "-device", "ide-hd,drive=disk,bus=ahci.0",
         "-netdev", "user,id=net0",
         "-device", "e1000,netdev=net0",
-        "-object", "filter-dump,id=f1,netdev=net0,file=net.pcap",
+        "-object", f"filter-dump,id=f1,netdev=net0,file={capture_path}",
         "-serial", "stdio",
         "-d", "int,cpu_reset,mmu",
-        "-D", "qemu.log",
+        "-D", qemu_log_path,
     ]
+    if test_commands:
+        qemu_arguments += ["-display", "none"]
 
 
     if qemu_config.get("cpu"):
@@ -705,20 +899,78 @@ def execute_qemu_hdd():
 
     print(f"[QEMU] Running command: {' '.join(qemu_arguments)}")
 
-    with open("windoge.log", "w") as log_file:
-        process = subprocess.Popen(
-            qemu_arguments,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=0
-        )
-        for line in process.stdout:
-            decoded_line = line.decode("utf-8", errors="replace")
-            sys.stdout.write(decoded_line)
-            sys.stdout.flush()
-            log_file.write(decoded_line)
-            log_file.flush()
-        process.wait()
+    output = bytearray()
+
+    def wait_for_output(process, marker, start, deadline):
+        while marker not in output[start:]:
+            if process.poll() is not None:
+                tail = output[-2048:].decode("utf-8", errors="replace")
+                raise RuntimeError(f"QEMU exited before {marker!r} appeared:\n{tail}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                tail = output[-2048:].decode("utf-8", errors="replace")
+                raise RuntimeError(f"Timed out waiting for {marker!r}:\n{tail}")
+            readable, _, _ = select.select([process.stdout], [], [],
+                                            min(0.1, remaining))
+            if readable:
+                chunk = os.read(process.stdout.fileno(), 4096)
+                if chunk:
+                    output.extend(chunk)
+
+    try:
+        with open(run_log_path, "w") as log_file:
+            process = subprocess.Popen(
+                qemu_arguments,
+                stdin=subprocess.PIPE if test_commands else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0
+            )
+            if test_commands:
+                try:
+                    deadline = time.monotonic() + (timeout_seconds or 90)
+                    wait_for_output(process, b"> ", 0, deadline)
+                    for command in test_commands:
+                        start = len(output)
+                        process.stdin.write((command + "\n").encode("utf-8"))
+                        process.stdin.flush()
+                        marker = expected_output.encode("utf-8") if (
+                            expected_output and command == test_commands[-1]
+                        ) else b"> "
+                        wait_for_output(process, marker, start, deadline)
+                    process.terminate()
+                    process.wait(timeout=5)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                    if process.stdin:
+                        process.stdin.close()
+                    if process.stdout:
+                        process.stdout.close()
+                decoded_output = output.decode("utf-8", errors="replace")
+                log_file.write(decoded_output)
+                if expected_output and expected_output not in decoded_output:
+                    raise RuntimeError(
+                        f"QEMU did not print the expected output {expected_output!r}"
+                    )
+                print(decoded_output)
+                print(f"[SUCCESS] In-OS cc smoke test passed")
+            else:
+                for line in process.stdout:
+                    decoded_line = line.decode("utf-8", errors="replace")
+                    sys.stdout.write(decoded_line)
+                    sys.stdout.flush()
+                    log_file.write(decoded_line)
+                    log_file.flush()
+                process.wait()
+    except RuntimeError as error:
+        print(f"[FAIL] {error}")
+        sys.exit(1)
+    finally:
+        for path in temporary_paths:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 if __name__ == "__main__":
@@ -731,5 +983,15 @@ if __name__ == "__main__":
         generate_hdd_image()
     elif requested_action in ["run", "run-img"]:
         execute_qemu_hdd()
+    elif requested_action == "test-cc":
+        generate_hdd_image(include_cc_test=True)
+        execute_qemu_hdd(
+            test_commands=[
+                "/programs/cc /users/cc-smoke.c -o /users/cc-smoke",
+                "/users/cc-smoke",
+            ],
+            expected_output="CC_SMOKE_OK: OK 42",
+            timeout_seconds=90,
+        )
     else:
         sys.exit(f"Error: Unknown action '{requested_action}'.")

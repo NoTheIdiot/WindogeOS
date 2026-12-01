@@ -37,7 +37,7 @@ static char *output_file;
 static StringArray input_paths;
 
 static void usage(int status) {
-  fprintf(stderr, "chibicc [ -o <path> ] <file>\n");
+  fprintf(stderr, "cc [-S] [-o <path>] <file.c|file.s>\n");
   doge_exit();
 }
 
@@ -417,7 +417,7 @@ static Token *append_tokens(Token *tok1, Token *tok2) {
   return tok1;
 }
 
-static void cc1(void) {
+static char *generate_assembly(bool include_runtime) {
   Token *tok = NULL;
 
   for (int i = 0; i < opt_include.len; i++) {
@@ -425,29 +425,48 @@ static void cc1(void) {
     char *path = fs_exists(incl) ? incl : search_include_paths(incl);
     if (!path)
       error("-include: %s: not found", incl);
-
     tok = append_tokens(tok, must_tokenize_file(path));
   }
 
   tok = append_tokens(tok, must_tokenize_file(base_file));
+  if (include_runtime)
+    tok = append_tokens(tok, must_tokenize_file("/lib/libc.c"));
   tok = preprocess(tok);
 
   if (opt_M || opt_MD) {
     print_dependencies();
     if (opt_M)
-      return;
+      return NULL;
   }
 
   if (opt_E) {
     print_tokens(tok);
-    return;
+    return NULL;
   }
 
   Obj *prog = parse(tok);
-
-  FILE *out = open_file(output_file);
+  char *assembly;
+  size_t assembly_size;
+  FILE *out = open_memstream(&assembly, &assembly_size);
+  if (!out)
+    error("cannot allocate assembly output buffer");
   codegen(prog, out);
-  fclose(out);
+  if (fclose(out) != 0)
+    error("failed writing assembly output buffer");
+  return assembly;
+}
+
+static void cc1(void) {
+  char *assembly = generate_assembly(false);
+  if (!assembly)
+    return;
+  FILE *out = open_file(output_file);
+  if (fputs(assembly, out) == EOF) {
+    fclose(out);
+    error("cannot write output file: %s", output_file);
+  }
+  if (fclose(out) != 0)
+    error("cannot close output file: %s", output_file);
 }
 
 static FileType get_file_type(char *filename) {
@@ -468,7 +487,6 @@ static FileType get_file_type(char *filename) {
 }
 
 void _start(int argc, char **argv) {
-    printf("TEST\n");
   init_macros();
   parse_args(argc, argv);
 
@@ -478,18 +496,63 @@ void _start(int argc, char **argv) {
     doge_exit();
   }
 
+  if (opt_c)
+    error("-c object output is not supported yet; use -S or link an executable");
+  if (opt_shared)
+    error("shared libraries are not supported by the built-in linker");
+
+  char *source = NULL;
+  FileType source_type = FILE_NONE;
   for (int i = 0; i < input_paths.len; i++) {
     char *input = input_paths.data[i];
     if (!strncmp(input, "-l", 2) || !strncmp(input, "-Wl,", 4))
-      continue;
-
+      error("external linker options are not supported by the built-in linker: %s",
+            input);
     FileType type = get_file_type(input);
-    if (type == FILE_C) {
-      base_file = input;
-      output_file = opt_o ? opt_o : replace_extn(input, ".s");
-      add_default_include_paths(argv[0]);
-      cc1();
+    if (type == FILE_C || type == FILE_ASM) {
+      if (source)
+        error("the built-in linker currently accepts one source file");
+      source = input;
+      source_type = type;
+    } else {
+      error("the built-in linker does not accept this input type: %s", input);
     }
+  }
+
+  if (!source)
+    error("no C or assembly input file");
+
+  if (source_type == FILE_C) {
+    base_file = source;
+    add_default_include_paths(argv[0]);
+    if (opt_S || opt_E || opt_M || opt_MD) {
+      output_file = opt_o ? opt_o : replace_extn(source, ".s");
+      cc1();
+    } else {
+      char *assembly = generate_assembly(true);
+      if (assembly)
+        assemble_and_link(assembly, opt_o ? opt_o : "a.out");
+    }
+  } else if (source_type == FILE_ASM) {
+    FILE *in = fopen(source, "r");
+    if (!in)
+      error("cannot open assembly source: %s", source);
+    char *assembly;
+    size_t assembly_size;
+    FILE *mem = open_memstream(&assembly, &assembly_size);
+    if (!mem)
+      error("cannot allocate assembly input buffer");
+    char chunk[1024];
+    for (;;) {
+      size_t n = fread(chunk, 1, sizeof(chunk), in);
+      if (!n)
+        break;
+      if (fwrite(chunk, 1, n, mem) != n)
+        error("failed reading assembly source: %s", source);
+    }
+    fclose(in);
+    fclose(mem);
+    assemble_and_link(assembly, opt_o ? opt_o : "a.out");
   }
 
   doge_exit();

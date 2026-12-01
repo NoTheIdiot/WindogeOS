@@ -184,7 +184,7 @@ static inline long double cc_strtold(const char *nptr, char **endptr) {
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
 
 #ifndef CC_FORMAT_BUF_SIZE
-#define CC_FORMAT_BUF_SIZE 4096
+#define CC_FORMAT_BUF_SIZE 64
 #endif
 
 char *cc_alloc_raw(size_t n);
@@ -714,6 +714,7 @@ void hashmap_put2(HashMap *map, char *key, int keylen, void *val);
 void hashmap_delete(HashMap *map, char *key);
 void hashmap_delete2(HashMap *map, char *key, int keylen);
 void hashmap_test(void);
+void assemble_and_link(char *assembly, char *output);
 
 //
 // main.c

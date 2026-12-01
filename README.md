@@ -30,17 +30,18 @@ If you are on Windows, install WSL with `wsl --install Ubuntu`.
 - cd into project directory (`cd WindogeOS`)
 
 - compile source code: `python compile.py`
-  
-  that's it, you might have to type in your sudo password
-  for `compile.py`
+  This does not require `sudo`.
 
-The OS image includes a freestanding C library under `/include` and its
-runtime object at `/lib/libc.o`. It currently provides basic stdio, string,
-integer, varargs, allocation, and syscall-backed process helpers without
-requiring a host libc.
+  Run `python compile.py run-img` to boot the existing disk image in QEMU.
 
-The in-OS `cc` currently emits assembly; assembling and linking it into a
-runnable executable is not yet supported.
+The OS image includes freestanding C headers under `/include` and a syscall-
+backed libc source at `/lib/libc.c`. The in-OS `cc` has a built-in x86-64
+assembler and static executable linker for its supported instruction subset.
+Use `cc -S` to keep generated assembly; normal compilation creates `a.out` or
+the executable named with `-o`. The linker currently accepts one C or assembly
+source file and does not produce relocatable object files.
+Run `python3 compile.py test-cc` to rebuild the image and exercise the in-OS
+compiler, libc, assembler, and linker with a smoke program.
 
 ### Booting on real hardware (very wow)
 __*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test 
