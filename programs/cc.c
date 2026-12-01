@@ -38,7 +38,7 @@ static StringArray input_paths;
 
 static void usage(int status) {
   fprintf(stderr, "chibicc [ -o <path> ] <file>\n");
-  exit();
+  doge_exit();
 }
 
 static char *cc_dirname(const char *path) {
@@ -81,6 +81,7 @@ static bool take_arg(char *arg) {
 
 static void add_default_include_paths(char *argv0) {
   strarray_push(&include_paths, format("%s/include", cc_dirname(argv0)));
+  strarray_push(&include_paths, "/include");
   strarray_push(&include_paths, "/usr/local/include");
   strarray_push(&include_paths, "/usr/include/x86_64-linux-gnu");
   strarray_push(&include_paths, "/usr/include");
@@ -281,7 +282,7 @@ static void parse_args(int argc, char **argv) {
       continue;
     if (!strcmp(argv[i], "-hashmap-test")) {
       hashmap_test();
-      exit();
+      doge_exit();
     }
     if (!strncmp(argv[i], "-O", 2) ||
         !strncmp(argv[i], "-W", 2) ||
@@ -474,7 +475,7 @@ void _start(int argc, char **argv) {
   if (opt_cc1) {
     add_default_include_paths(argv[0]);
     cc1();
-    exit();
+    doge_exit();
   }
 
   for (int i = 0; i < input_paths.len; i++) {
@@ -491,5 +492,5 @@ void _start(int argc, char **argv) {
     }
   }
 
-  exit();
+  doge_exit();
 }

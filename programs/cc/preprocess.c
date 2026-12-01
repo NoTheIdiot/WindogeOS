@@ -927,6 +927,7 @@ static Token *base_file_macro(Token *tmpl) {
 }
 
 void init_macros(void) {
+  define_macro("__WINDOGE_CC__", "1");
   define_macro("_LP64", "1");
   define_macro("__C99_MACRO_WITH_VA_ARGS", "1");
   define_macro("__ELF__", "1");

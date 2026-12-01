@@ -547,7 +547,7 @@ static int cmd_exit(int argc, char **argv, FILE *out) {
     (void)argc;
     (void)argv;
     if (out && out != stdout) fclose(out);
-    exit();
+    doge_exit();
     return 0;
 }
 

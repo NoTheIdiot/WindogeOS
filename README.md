@@ -34,6 +34,14 @@ If you are on Windows, install WSL with `wsl --install Ubuntu`.
   that's it, you might have to type in your sudo password
   for `compile.py`
 
+The OS image includes a freestanding C library under `/include` and its
+runtime object at `/lib/libc.o`. It currently provides basic stdio, string,
+integer, varargs, allocation, and syscall-backed process helpers without
+requiring a host libc.
+
+The in-OS `cc` currently emits assembly; assembling and linking it into a
+runnable executable is not yet supported.
+
 ### Booting on real hardware (very wow)
 __*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test 
 machine or an older spare machine is a better idea.

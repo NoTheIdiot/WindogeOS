@@ -115,22 +115,22 @@ static int dump_file(const char *path) {
 void _start(int argc, char **argv) {
     if (argc < 2 || argv == NULL || argv[1] == NULL || argv[1][0] == '\0') {
         puts("Usage: hexdump <file>");
-        exit();
+        doge_exit();
         return;
     }
 
     if (text_equal(argv[1], "--help")) {
         puts("Usage: hexdump <file>");
-        exit();
+        doge_exit();
         return;
     }
 
     if (text_equal(argv[1], "--version")) {
         puts("WindogeOS hexdump 1.0");
-        exit();
+        doge_exit();
         return;
     }
 
     (void)dump_file(argv[1]);
-    exit();
+    doge_exit();
 }

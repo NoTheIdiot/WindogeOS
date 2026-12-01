@@ -521,5 +521,5 @@ void _start(int argc, char **argv)
 
 quit:
     clear();
-    exit();
+    doge_exit();
 }

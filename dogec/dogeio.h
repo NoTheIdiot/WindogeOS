@@ -61,7 +61,7 @@ static inline int clear(void) {
     return printf("\033[2J\033[H");
 }
 
-static inline void exit(void) {
+static inline void doge_exit(void) {
     root_doge(DOGE_EXIT);
 }
 

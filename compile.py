@@ -333,6 +333,7 @@ def compile_userland_programs():
         "loongarch64": "elf64loongarch"
     }
     lld_emulation = lld_emulations.get(architecture)
+    libc_obj = None
 
     def get_c_flags(compiler, include_dir=None, allow_sse=False):
         cmd = [
@@ -368,6 +369,8 @@ def compile_userland_programs():
         if lld_emulation:
             cmd.extend(["-m", lld_emulation])
         cmd.extend(obj_list)
+        if libc_obj:
+            cmd.append(libc_obj)
         return cmd
 
     def collect_sources(dir_path):
@@ -409,6 +412,13 @@ def compile_userland_programs():
     sys_out_dir = os.path.join(out_dir, "system")
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(sys_out_dir, exist_ok=True)
+
+    libc_src = os.path.abspath(os.path.join("dogec", "stdlib.c"))
+    libc_obj = os.path.join(out_dir, "libc.o")
+    run_command(
+        get_c_flags(clang_path, include_dir=os.path.abspath("dogec"))
+        + ["-c", libc_src, "-o", libc_obj]
+    )
 
     print(f"[BUILD] Compiling userland and system programs using {lld_path} and {linker_script}...")
 
@@ -600,6 +610,8 @@ def generate_hdd_image():
         run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/programs"], env=system_environment)
         run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/system"], env=system_environment)
         run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/users"], env=system_environment)
+        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/include"], env=system_environment)
+        run_command(["sudo", "mkdir", "-p", f"{mnt_dir}/lib"], env=system_environment)
 
         for bin_path in user_binaries:
             if os.path.exists(bin_path):
@@ -612,6 +624,17 @@ def generate_hdd_image():
                 sys_basename = os.path.basename(bin_path)
                 run_command(["sudo", "cp", bin_path, f"{mnt_dir}/system/"], env=system_environment)
                 injected_systems.append(sys_basename)
+
+        for header in sorted(os.listdir("dogec")):
+            if header.endswith(".h"):
+                run_command([
+                    "sudo", "cp", os.path.join("dogec", header),
+                    f"{mnt_dir}/include/{header}",
+                ], env=system_environment)
+
+        libc_obj = os.path.abspath(os.path.join("programs", f"bin-{architecture}", "libc.o"))
+        if os.path.isfile(libc_obj):
+            run_command(["sudo", "cp", libc_obj, f"{mnt_dir}/lib/libc.o"], env=system_environment)
 
         print("[Partition 2 /programs Contents]:")
         run_command(["sudo", "ls", "-la", f"{mnt_dir}/programs"], env=system_environment)

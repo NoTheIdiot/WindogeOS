@@ -3045,6 +3045,21 @@ static Node *primary(Token **rest, Token *tok) {
     return new_num(is_compatible(t1, t2), start);
   }
 
+  if (equal(tok, "__builtin_va_start")) {
+    if (!current_fn || !current_fn->va_area)
+      error_tok(tok, "va_start used in a non-variadic function");
+
+    tok = skip(tok->next, "(");
+    Node *ap = assign(&tok, tok);
+    tok = skip(tok, ",");
+    assign(&tok, tok);
+    *rest = skip(tok, ")");
+
+    Node *node = new_node(ND_VA_START, start);
+    node->lhs = ap;
+    return node;
+  }
+
   if (equal(tok, "__builtin_reg_class")) {
     tok = skip(tok->next, "(");
     Type *ty = typename(&tok, tok);

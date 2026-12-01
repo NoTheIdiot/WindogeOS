@@ -201,7 +201,7 @@ __attribute__((noreturn, used)) void _start(void) {
         printf("\n=== %d TEST(S) FAILED ===\n", failures);
     }
 
-    exit();
+    doge_exit();
     for (;;) {
         __asm__ volatile ("hlt");
     }

@@ -22,7 +22,8 @@ typedef enum {
     _STDIO_STREAM_FILE = 0,
     _STDIO_STREAM_STDIN,
     _STDIO_STREAM_STDOUT,
-    _STDIO_STREAM_STDERR
+    _STDIO_STREAM_STDERR,
+    _STDIO_STREAM_MEM
 } _stdio_stream_kind_t;
 
 typedef struct {
@@ -35,6 +36,12 @@ typedef struct {
     bool eof;
     bool error;
     _stdio_stream_kind_t kind;
+    char *mem;
+    char **mem_buf;
+    size_t *mem_size;
+    size_t mem_capacity;
+    size_t mem_position;
+    char *(*mem_grow)(char *old, size_t old_size, size_t new_capacity);
 } FILE;
 
 static FILE _stdio_files[FOPEN_MAX];
@@ -208,7 +215,8 @@ static inline FILE *fopen(const char *filename, const char *mode) {
 }
 
 static inline int fclose(FILE *stream) {
-    if (!stream || stream->kind != _STDIO_STREAM_FILE || !stream->in_use) return EOF;
+    if (!stream || !stream->in_use) return EOF;
+    if (stream->kind != _STDIO_STREAM_FILE && stream->kind != _STDIO_STREAM_MEM) return EOF;
     stream->in_use = false;
     return 0;
 }
@@ -219,6 +227,27 @@ static inline size_t fread(void *ptr, size_t size, size_t nmemb, FILE *stream) {
     }
 
     uint64_t total = (uint64_t)size * (uint64_t)nmemb;
+
+    if (stream->kind == _STDIO_STREAM_MEM) {
+        if (!stream->mem || !stream->mem_size) {
+            stream->error = true;
+            return 0;
+        }
+
+        uint64_t available = stream->mem_position < *stream->mem_size
+            ? (uint64_t)*stream->mem_size - stream->mem_position : 0;
+        if (available > total)
+            available = total;
+
+        uint8_t *dst = (uint8_t *)ptr;
+        for (uint64_t i = 0; i < available; i++)
+            dst[i] = (uint8_t)stream->mem[stream->mem_position + i];
+        stream->mem_position += (size_t)available;
+        stream->offset = stream->mem_position;
+        if (available < total)
+            stream->eof = true;
+        return (size_t)(available / size);
+    }
 
     if (stream->kind == _STDIO_STREAM_STDIN) {
         uint8_t *dst = (uint8_t *)ptr;
@@ -284,6 +313,44 @@ static inline size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *st
     }
 
     uint64_t total = (uint64_t)size * (uint64_t)nmemb;
+
+    if (stream->kind == _STDIO_STREAM_MEM) {
+        if (!stream->mem || !stream->mem_buf || !stream->mem_size ||
+            !stream->mem_grow) {
+            stream->error = true;
+            return 0;
+        }
+
+        uint64_t needed = (uint64_t)stream->mem_position + total + 1;
+        if (needed > stream->mem_capacity) {
+            uint64_t capacity = stream->mem_capacity ? stream->mem_capacity : 64;
+            while (capacity < needed) {
+                if (capacity > (size_t)-1 / 2) {
+                    capacity = needed;
+                    break;
+                }
+                capacity *= 2;
+            }
+            char *grown = stream->mem_grow(stream->mem, *stream->mem_size,
+                                           (size_t)capacity);
+            if (!grown) {
+                stream->error = true;
+                return 0;
+            }
+            stream->mem = grown;
+            stream->mem_capacity = (size_t)capacity;
+            *stream->mem_buf = grown;
+        }
+
+        const uint8_t *src = (const uint8_t *)ptr;
+        for (uint64_t i = 0; i < total; i++)
+            stream->mem[stream->mem_position + i] = (char)src[i];
+        stream->mem_position += (size_t)total;
+        stream->mem[stream->mem_position] = '\0';
+        *stream->mem_size = stream->mem_position;
+        stream->offset = stream->mem_position;
+        return nmemb;
+    }
 
     if (stream->kind == _STDIO_STREAM_STDOUT || stream->kind == _STDIO_STREAM_STDERR) {
         uint64_t res = syscall_3(TEXT, TEXT_PRINTF, (uint64_t)ptr, total);
@@ -478,7 +545,11 @@ static inline void clearerr(FILE *stream) {
 }
 
 static inline void rewind(FILE *stream) {
-    if (stream && stream->kind == _STDIO_STREAM_FILE && stream->in_use) {
+    if (stream && stream->in_use) {
+        if (stream->kind == _STDIO_STREAM_MEM)
+            stream->mem_position = 0;
+        else if (stream->kind != _STDIO_STREAM_FILE)
+            return;
         stream->offset = 0;
         stream->eof = false;
         stream->error = false;

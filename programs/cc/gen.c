@@ -843,6 +843,14 @@ static void gen_expr(Node *node) {
 
     return;
   }
+  case ND_VA_START:
+    gen_expr(node->lhs);
+    push();
+    println("  lea %d(%%rbp), %%rsi", current_fn->va_area->offset);
+    pop("%rdi");
+    println("  mov $24, %%rcx");
+    println("  rep movsb");
+    return;
   case ND_LABEL_VAL:
     println("  lea %s(%%rip), %%rax", node->unique_label);
     return;
@@ -1382,7 +1390,7 @@ static void emit_text(Obj *prog) {
       int off = fn->va_area->offset;
 
       println("  movl $%d, %d(%%rbp)", gp * 8, off);
-      println("  movl $%d, %d(%%rbp)", fp * 8 + 48, off + 4);
+      println("  movl $%d, %d(%%rbp)", fp * 16 + 48, off + 4);
       println("  movq %%rbp, %d(%%rbp)", off + 8);
       println("  addq $16, %d(%%rbp)", off + 8);
       println("  movq %%rbp, %d(%%rbp)", off + 16);

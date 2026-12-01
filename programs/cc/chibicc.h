@@ -187,23 +187,13 @@ static inline long double cc_strtold(const char *nptr, char **endptr) {
 #define CC_FORMAT_BUF_SIZE 4096
 #endif
 
-#ifndef CC_HEAP_SIZE
-#define CC_HEAP_SIZE 524288
-#endif
-
-static inline char *cc_alloc_raw(size_t n) {
-  static char cc_heap[CC_HEAP_SIZE];
-  static size_t cc_heap_pos = 0;
-  size_t aligned = (n + 7u) & ~(size_t)7u;
-  if (cc_heap_pos + aligned > sizeof(cc_heap))
-    return NULL;
-  char *ptr = &cc_heap[cc_heap_pos];
-  cc_heap_pos += aligned;
-  return ptr;
-}
+char *cc_alloc_raw(size_t n);
+size_t cc_alloc_size(void *ptr);
 
 #ifndef calloc
 static inline void *cc_calloc(size_t nmemb, size_t size) {
+  if (size && nmemb > (size_t)-1 / size)
+    return NULL;
   size_t total = nmemb * size;
   void *p = cc_alloc_raw(total);
   if (p)
@@ -219,7 +209,7 @@ static inline void *cc_realloc(void *ptr, size_t size) {
   if (!p)
     return NULL;
   if (ptr)
-    memcpy(p, ptr, size);
+    memcpy(p, ptr, MIN(cc_alloc_size(ptr), size));
   return p;
 }
 #define realloc(ptr, size) cc_realloc((ptr), (size))
@@ -260,6 +250,16 @@ typedef struct {
 
 static _cc_memstream_t _cc_ms;
 
+static inline char *cc_memstream_grow(char *old, size_t old_size,
+                                      size_t new_capacity) {
+  char *grown = cc_alloc_raw(new_capacity);
+  if (!grown)
+    return NULL;
+  if (old_size)
+    memcpy(grown, old, old_size);
+  return grown;
+}
+
 static inline FILE *open_memstream(char **ptr, size_t *sizeloc) {
   if (!ptr || !sizeloc)
     return NULL;
@@ -277,8 +277,13 @@ static inline FILE *open_memstream(char **ptr, size_t *sizeloc) {
   memset(&_cc_ms.fp, 0, sizeof(FILE));
   _cc_ms.fp.in_use = true;
   _cc_ms.fp.can_write = true;
-  _cc_ms.fp.kind = _STDIO_STREAM_FILE;
-  snprintf(_cc_ms.fp.path, FILENAME_MAX, "<memstream>");
+  _cc_ms.fp.kind = _STDIO_STREAM_MEM;
+  _cc_ms.fp.mem = _cc_ms.mem;
+  _cc_ms.fp.mem_buf = ptr;
+  _cc_ms.fp.mem_size = sizeloc;
+  _cc_ms.fp.mem_capacity = _cc_ms.cap;
+  _cc_ms.fp.mem_position = 0;
+  _cc_ms.fp.mem_grow = cc_memstream_grow;
   return &_cc_ms.fp;
 }
 
@@ -461,6 +466,7 @@ typedef enum {
   ND_MEMBER,    // . (struct member access)
   ND_ADDR,      // unary &
   ND_DEREF,     // unary *
+  ND_VA_START,  // __builtin_va_start
   ND_NOT,       // !
   ND_BITNOT,    // ~
   ND_LOGAND,    // &&

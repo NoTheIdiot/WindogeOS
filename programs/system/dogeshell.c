@@ -891,7 +891,7 @@ static int b_exit(int argc, char **argv) {
     (void)argc;
     (void)argv;
     printf("exiting\n");
-    exit();
+    doge_exit();
     return 0;
 }
 

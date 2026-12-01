@@ -158,6 +158,6 @@ void _start(void) {
         printlnf("%s", row_buf);
     }
 
-    exit();
+    doge_exit();
     while (1);
 }

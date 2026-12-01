@@ -531,7 +531,7 @@ void _start(int argc, char **argv) {
                 c_print_val(ans);
             }
         }
-        exit();
+        doge_exit();
         return;
     }
 
@@ -539,7 +539,7 @@ void _start(int argc, char **argv) {
         printf("Usage: calc [expression]\n");
         printf("Funcs: sin, cos, tan, sqrt, abs\n");
         printf("Consts: pi, e\n");
-        exit();
+        doge_exit();
         return;
     }
 
@@ -549,5 +549,5 @@ void _start(int argc, char **argv) {
         c_print_val(ans);
     }
 
-    exit();
+    doge_exit();
 }
