@@ -406,7 +406,6 @@ void windoge(void) {
 
     users_init();
     temp();
-    user_add("wow", "wow", 1);
     if (!fs_exists(WINDOGE_CONFIG_PATH)) {
         create_account_setup();
         reboot();
@@ -423,6 +422,7 @@ void windoge(void) {
         printf("Failed to load shell: %s\n", default_shell);
         halt();
     }
+    printf("\033[96mWelcome to WindogeOS\033[0m\n");
     while (true) {
         run(default_shell, shell_size, 0, NULL);
     }
