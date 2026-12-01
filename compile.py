@@ -335,7 +335,7 @@ def compile_userland_programs():
     lld_emulation = lld_emulations.get(architecture)
     libc_obj = None
 
-    def get_c_flags(compiler, include_dir=None, allow_sse=False):
+    def get_c_flags(compiler, include_dir=None, allow_sse=False, gc_sections=False):
         cmd = [
             compiler,
             f"--target={target_triple}",
@@ -346,7 +346,10 @@ def compile_userland_programs():
             "-Wno-switch"
         ]
         if include_dir:
-            cmd.append(f"-I{include_dir}")
+            include_dirs = include_dir if isinstance(include_dir, (list, tuple)) else [include_dir]
+            cmd.extend(f"-I{directory}" for directory in include_dirs)
+        if gc_sections:
+            cmd.extend(["-ffunction-sections", "-fdata-sections"])
         if architecture == "x86_64":
             cmd.extend(["-mno-red-zone", "-m64"])
             if not allow_sse:
@@ -358,7 +361,7 @@ def compile_userland_programs():
                 ])
         return cmd
 
-    def make_lld_cmd(elf_path, obj_list):
+    def make_lld_cmd(elf_path, obj_list, gc_sections=False):
         cmd = [
             lld_path,
             "-nostdlib",
@@ -368,6 +371,8 @@ def compile_userland_programs():
         ]
         if lld_emulation:
             cmd.extend(["-m", lld_emulation])
+        if gc_sections:
+            cmd.append("--gc-sections")
         cmd.extend(obj_list)
         if libc_obj:
             cmd.append(libc_obj)
@@ -382,7 +387,8 @@ def compile_userland_programs():
                     found.append(os.path.join(root, f))
         return found
 
-    def compile_source_list(sources, base_dir, out_root, include_dir=None, allow_sse=False):
+    def compile_source_list(sources, base_dir, out_root, include_dir=None,
+                            allow_sse=False, gc_sections=False):
         objs = []
         for src in sources:
             rel = os.path.relpath(src, base_dir)
@@ -395,9 +401,11 @@ def compile_userland_programs():
                     sys.exit(1)
                 c_cmd = [nasm_path, "-felf64", src, "-o", obj_p]
             elif src.endswith((".cpp", ".cc")):
-                c_cmd = get_c_flags(clangxx_path, include_dir, allow_sse=allow_sse) + ["-c", src, "-o", obj_p]
+                c_cmd = get_c_flags(clangxx_path, include_dir, allow_sse=allow_sse,
+                                    gc_sections=gc_sections) + ["-c", src, "-o", obj_p]
             else:
-                c_cmd = get_c_flags(clang_path, include_dir, allow_sse=allow_sse) + ["-c", src, "-o", obj_p]
+                c_cmd = get_c_flags(clang_path, include_dir, allow_sse=allow_sse,
+                                    gc_sections=gc_sections) + ["-c", src, "-o", obj_p]
 
             run_command(c_cmd)
             objs.append(obj_p)
@@ -486,10 +494,22 @@ def compile_userland_programs():
 
                 sub_out_dir = os.path.join(destination_dir, prog_name)
                 os.makedirs(sub_out_dir, exist_ok=True)
-                obj_files = compile_source_list(sub_sources, item_path, sub_out_dir, include_dir=item_path)
+                gc_sections = prog_name == "download"
+                include_dirs = [item_path]
+                if gc_sections:
+                    include_dirs.extend([
+                        os.path.abspath("dogec"),
+                        os.path.join(item_path, "mbedtls", "include"),
+                        os.path.join(item_path, "mbedtls", "library"),
+                    ])
+                obj_files = compile_source_list(
+                    sub_sources, item_path, sub_out_dir,
+                    include_dir=include_dirs, gc_sections=gc_sections
+                )
 
                 elf_path = os.path.join(destination_dir, prog_name)
-                link_cmd = make_lld_cmd(elf_path, obj_files)
+                link_cmd = make_lld_cmd(elf_path, obj_files,
+                                        gc_sections=gc_sections)
 
                 run_command(link_cmd)
                 inspect_and_stamp_elf(elf_path)
