@@ -170,6 +170,14 @@ static inline int64_t fs_append_raw(const char *filename, const void *buf, uint6
     return (int64_t)res;
 }
 
+static inline int64_t fs_read_raw_at(const char *filename, void *buf,
+                                     uint64_t offset, uint64_t size) {
+    if (!filename || (!buf && size > 0)) return -1;
+    uint64_t res = root_fs(FS_READ_RAW_AT, filename, buf, offset, size);
+    if (doge_is_err(res)) return -1;
+    return (int64_t)res;
+}
+
 static inline int fs_create(const char *filename) {
     if (!filename) return -1;
     uint64_t res = root_fs(FS_CREATE, filename);
@@ -364,7 +372,7 @@ static inline int64_t ipc_send_str(const char *s) {
 
 static inline int64_t exec_prog(const char *filename, uint64_t file_size) {
     if (!filename) return -1;
-    uint64_t res = root_proc(PROC_RUN, filename, file_size);
+    uint64_t res = root_proc(PROC_RUN, filename, file_size, 0, NULL);
     if (doge_is_err(res)) return -1;
     return (int64_t)res;
 }
@@ -424,8 +432,9 @@ static inline int fs_mkdir(const char *path) {
     return fs_create(path);
 }
 
-static inline int run(char* path, size_t size, int argc, char** argv) {
-    return root_proc(PROC_RUN, path, size, argc, argv);
+static inline int run(const char* path, size_t size, int argc, char** argv) {
+    uint64_t res = root_proc(PROC_RUN, path, size, argc, argv);
+    return doge_is_err(res) ? -1 : (int)res;
 }
 
 static inline void reboot(void) {

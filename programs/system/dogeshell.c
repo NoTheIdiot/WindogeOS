@@ -10,6 +10,7 @@
 #define MAX_DIR_ENTRIES 24
 #define NUM_BUF_SIZE    64
 #define READ_BUF_SIZE   8192
+#define COPY_BUF_SIZE   32768
 #define TAIL_MAX_LINES  32
 #define HISTORY_SIZE    12
 #define HISTORY_FILE    ".history"
@@ -317,25 +318,35 @@ static int copy_file_data(const char *src, const char *dst) {
         return -1;
     }
 
-    static char buf[READ_BUF_SIZE];
-    int64_t n = fs_read_all(src, buf, sizeof(buf));
-    if (n < 0) {
+    int64_t file_size = fs_size(src);
+    if (file_size < 0) {
         printf("Failed to read source file: %s\n", src);
         return -1;
     }
-    if (n >= (int64_t)sizeof(buf)) {
-        printf("File too large for buffer (%s).\n", src);
+    if (fs_write_all(dst, NULL, 0) != 0) {
+        printf("Failed to create or truncate destination file: %s\n", dst);
         return -1;
     }
 
-    if (!fs_exists(dst) && fs_create(dst) != 0) {
-        printf("Failed to create destination file: %s\n", dst);
-        return -1;
-    }
+    static uint8_t buf[COPY_BUF_SIZE];
+    uint64_t offset = 0;
+    while (offset < (uint64_t)file_size) {
+        uint64_t remaining = (uint64_t)file_size - offset;
+        uint64_t chunk = remaining < sizeof(buf) ? remaining : sizeof(buf);
+        int64_t n = fs_read_raw_at(src, buf, offset, chunk);
+        if (n != (int64_t)chunk) {
+            printf("Failed to read source file at offset %llu: %s\n",
+                   (unsigned long long)offset, src);
+            return -1;
+        }
 
-    if (fs_write_all(dst, buf, (uint64_t)n) != 0) {
-        printf("Failed to write destination file: %s\n", dst);
-        return -1;
+        int64_t written = fs_append_raw(dst, buf, chunk);
+        if (written != (int64_t)chunk) {
+            printf("Failed to write destination file at offset %llu: %s\n",
+                   (unsigned long long)offset, dst);
+            return -1;
+        }
+        offset += chunk;
     }
     return 0;
 }
@@ -587,7 +598,7 @@ static int b_run(int argc, char **argv) {
         printf("Program/file doesn't exist.\n");
         return -1;
     }
-    return run_program_file(argv[1], 0, NULL);
+    return run_program_file(argv[1], argc - 1, argv + 1);
 }
 
 static int b_read(int argc, char **argv) {

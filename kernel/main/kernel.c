@@ -310,8 +310,13 @@ void windoge(void) {
     load_default_shell_config(default_shell, sizeof(default_shell));
 
     clear();
+    uint32_t shell_size;
+    if (fs_get_size(default_shell, &shell_size) != 0) {
+        printf("Failed to load shell: %s\n", default_shell);
+        halt();
+    }
     while (true) {
-        run(default_shell, 131072, 0, NULL);
+        run(default_shell, shell_size, 0, NULL);
     }
     halt();
 }

@@ -234,6 +234,7 @@ int mount(mount_t *vol, uint8_t *cluster_buf);
 int create_file(mount_t *vol, const char *name);
 int write_file(mount_t *vol, const char *name, const uint8_t* data, uint64_t size);
 int read_file(mount_t *vol, const char *name, uint8_t* out_buf, uint64_t max_size, uint64_t *bytes_read_out);
+int read_file_at(mount_t *vol, const char *name, uint8_t* out_buf, uint64_t offset, uint64_t size, uint64_t *bytes_read_out);
 int append_file(mount_t *vol, const char *name, const uint8_t* data, uint64_t size);
 int create_dir(mount_t *vol, const char *path);
 int delete_file(mount_t *vol, const char *name);
@@ -334,6 +335,7 @@ void get_cwd(char* buffer, int size);
 
 // vfs
 int fs_mount(void);
+int fs_get_size(char *filename, uint32_t *size);
 int fs_create(char* filename);
 int fs_read(char* filename, char* data, uint64_t size);
 int fs_write(char* filename, char* data, uint64_t size);
@@ -457,7 +459,7 @@ typedef struct {
     uint64_t p_align;      // segment alignment in memory/file
 } __attribute__((packed)) Elf64_Phdr;
 
-void run(char* filename, size_t file_size, int argc, char** argv);
+int run(char* filename, size_t file_size, int argc, char** argv);
 
 // sound
 void speaker_beep(uint32_t hz, uint32_t duration_ms);

@@ -71,7 +71,6 @@ static inline uint64_t cc_strtoul(const char *nptr, char **endptr, int base) {
       p += 2;
     } else if (p[0] == '0') {
       base = 8;
-      p += 1;
     } else {
       base = 10;
     }

@@ -43,7 +43,8 @@ enum {
     FS_LISTDIR = 0x06,
     FS_CHDIR  = 0x07,
     FS_GETDIR = 0x08,
-    FS_APPEND_RAW = 0x09
+    FS_APPEND_RAW = 0x09,
+    FS_READ_RAW_AT = 0x0A
 };
 
 enum {

@@ -592,6 +592,33 @@ static inline uint64_t handle_fs(registers_t *regs) {
             return bytes_read;
         }
 
+        case FS_READ_RAW_AT: {
+            const char *user_filename = (const char *)regs->rsi;
+            uint8_t *user_buffer = (uint8_t *)regs->rdx;
+            uint64_t offset = regs->r10;
+            uint64_t size = regs->r8;
+
+            char kfilename[USER_PATH_LIMIT];
+            if (!copy_str_from_user(kfilename, user_filename,
+                                    sizeof(kfilename))) {
+                return ERR_BAD_PTR;
+            }
+            if (size > USER_IO_LIMIT ||
+                (size > 0 && !is_valid_user_ptr(user_buffer, size))) {
+                return ERR_INVAL;
+            }
+
+            static uint8_t kbuf[USER_IO_LIMIT];
+            int bytes_read = fs_read_raw_at(kfilename, kbuf, offset, size);
+            if (bytes_read < 0)
+                return ERR_INVAL;
+            if (bytes_read > 0 &&
+                !copy_to_user(user_buffer, kbuf, (size_t)bytes_read)) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)bytes_read;
+        }
+
         case FS_WRITE: {
             const char *user_filename = (const char *)regs->rsi;
             const uint8_t *user_buffer = (const uint8_t *)regs->rdx;
@@ -676,14 +703,12 @@ static inline uint64_t handle_fs(registers_t *regs) {
                 return ERR_BAD_PTR;
             }
 
-            static uint8_t probe[USER_IO_LIMIT];
-            uint64_t bytes_read = 0;
-            int res = read_file(&exfat_vol, kfilename, probe, sizeof(probe), &bytes_read);
-            if (res != 0) {
+            uint32_t file_size;
+            if (fs_get_size(kfilename, &file_size) != 0) {
                 return ERR_INVAL;
             }
 
-            doge_fs_stat_t st = { .size = bytes_read };
+            doge_fs_stat_t st = { .size = file_size };
             if (!copy_to_user(user_stat, &st, sizeof(st))) {
                 return ERR_BAD_PTR;
             }
@@ -1085,7 +1110,8 @@ static inline uint64_t handle_proc(registers_t *regs) {
             refresh_kernel_gs_base();
 
             sprintf("[PROC] Before");
-            run(kfilename, 262144, argc, (argc > 0) ? kargv_ptrs : NULL);
+            int run_result = run(kfilename, file_size, argc,
+                                 (argc > 0) ? kargv_ptrs : NULL);
             sprintf("[PROC] After");
 
             bsp_cpu_data.kernel_rsp = saved_kernel_rsp;
@@ -1102,7 +1128,7 @@ static inline uint64_t handle_proc(registers_t *regs) {
             sprintf("  current_heap=0x%llx\n", heap_pointer);
 
             refresh_kernel_gs_base();
-            return 0;
+            return run_result == 0 ? 0 : ERR_INVAL;
         }
 
         case 2: {

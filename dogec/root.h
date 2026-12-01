@@ -49,7 +49,8 @@ enum {
     FS_LISTDIR = 0x06,
     FS_CHDIR  = 0x07,
     FS_GETDIR = 0x08,
-    FS_APPEND_RAW = 0x09
+    FS_APPEND_RAW = 0x09,
+    FS_READ_RAW_AT = 0x0A
 };
 
 enum {
@@ -323,6 +324,15 @@ static inline uint64_t root_fs(uint32_t opcode, ...) {
                             (uint64_t)buf, size);
             break;
         }
+        case FS_READ_RAW_AT: {
+            const char *filename = va_arg(args, const char *);
+            void *buf = va_arg(args, void *);
+            uint64_t offset = va_arg(args, uint64_t);
+            uint64_t size = va_arg(args, uint64_t);
+            ret = syscall_5(FS, FS_READ_RAW_AT, (uint64_t)filename,
+                            (uint64_t)buf, offset, size);
+            break;
+        }
         case FS_CREATE: {
             const char *filename = va_arg(args, const char *);
             ret = syscall_2(FS, FS_CREATE, (uint64_t)filename);
@@ -567,7 +577,8 @@ static inline uint64_t root_proc(uint32_t opcode, ...) {
             uint64_t file_size = va_arg(args, uint64_t);
             int argc = va_arg(args, int);
             char** argv = va_arg(args, char**);
-            ret = syscall_5(PROC, PROC_RUN, (uint64_t)filename, file_size, (uint64_t)argc, (uint64_t)argv);
+            ret = syscall_5(PROC, PROC_RUN, (uint64_t)filename, file_size,
+                            (uint64_t)argc, (uint64_t)argv);
             break;
         }
         case PROC_EXIT: {

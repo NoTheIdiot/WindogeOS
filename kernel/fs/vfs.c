@@ -115,11 +115,12 @@ bool fs_exists(char *filename) {
     return fs_find_entry(filename, NULL);
 }
 
-uint32_t fs_get_size(char *filename) {
+int fs_get_size(char *filename, uint32_t *size) {
+    if (!filename || !size) return -1;
+
     fs_t entry;
-    if (fs_find_entry(filename, &entry)) {
-        return entry.size;
-    }
+    if (!fs_find_entry(filename, &entry)) return -1;
+    *size = entry.size;
     return 0;
 }
 
@@ -229,36 +230,13 @@ int fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t si
         return 0;
     }
 
-    if (offset == 0) {
-        uint64_t bytes_read = 0;
-        if (read_file(&exfat_vol, filename, buffer, size, &bytes_read) != 0) {
-            return -1;
-        }
-        if (bytes_read > INT_MAX_VAL) return -1;
-        return (int)bytes_read;
-    }
-
-    static uint8_t temp[65536];
-    if (offset > sizeof(temp) || size > sizeof(temp) - offset) {
-        return -1;
-    }
-    uint64_t total_needed = offset + size;
-
     uint64_t bytes_read = 0;
-    if (read_file(&exfat_vol, filename, temp, total_needed, &bytes_read) != 0) {
+    if (read_file_at(&exfat_vol, filename, buffer, offset, size,
+                     &bytes_read) != 0) {
         return -1;
     }
-
-    if (offset >= bytes_read) {
-        return 0;
-    }
-
-    if (offset + size > bytes_read) {
-        size = bytes_read - offset;
-    }
-
-    memcpy(buffer, temp + offset, size);
-    return (int)size;
+    if (bytes_read > INT_MAX_VAL) return -1;
+    return (int)bytes_read;
 }
 
 int fs_chdir(char* path) {

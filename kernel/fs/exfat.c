@@ -1049,6 +1049,77 @@ int read_file(mount_t *vol, const char *path, uint8_t *out_buf, uint64_t max_siz
     return 0;
 }
 
+int read_file_at(mount_t *vol, const char *path, uint8_t *out_buf,
+                 uint64_t offset, uint64_t size, uint64_t *bytes_read_out) {
+    if (!out_buf && size > 0)
+        return -1;
+
+    char full[256];
+    build_path(path, full);
+
+    char parent_path[256];
+    char file_name[256];
+    split_path(full, parent_path, file_name);
+
+    uint32_t parent_cluster = resolve_path(vol, parent_path);
+    if (parent_cluster == 0)
+        return -2;
+
+    file_entry fe;
+    stream_entry se;
+    if (find_entry_in_dir(vol, parent_cluster, file_name, &fe, &se, NULL, NULL) != 0)
+        return -2;
+
+    uint64_t bytes_read = 0;
+    if (offset >= se.valid_data_length || size == 0) {
+        if (bytes_read_out)
+            *bytes_read_out = 0;
+        return 0;
+    }
+
+    uint64_t available_file_bytes = se.valid_data_length - offset;
+    uint64_t to_read = size < available_file_bytes
+                     ? size : available_file_bytes;
+    uint64_t file_position = 0;
+    uint32_t curr_cluster = se.first_cluster;
+    uint8_t no_fat_chain = se.secondary_flags & 0x02;
+    uint8_t sec_buf[SECTOR_SIZE];
+    uint8_t fat_buf[SECTOR_SIZE];
+
+    while (bytes_read < to_read && curr_cluster >= 2 &&
+           curr_cluster < 0xFFFFFFF8) {
+        uint64_t data_sec = cluster_to_sectors(vol, curr_cluster);
+        for (uint32_t s = 0;
+             s < vol->sectors_per_cluster && bytes_read < to_read; s++) {
+            if (file_position + SECTOR_SIZE <= offset) {
+                file_position += SECTOR_SIZE;
+                continue;
+            }
+            if (read_offset(vol, data_sec + s, sec_buf, 1) != 0)
+                return -3;
+
+            uint32_t start = offset > file_position
+                           ? (uint32_t)(offset - file_position) : 0;
+            uint64_t remaining = to_read - bytes_read;
+            uint32_t available = SECTOR_SIZE - start;
+            uint32_t chunk = remaining < available
+                           ? (uint32_t)remaining : available;
+            memcpy(out_buf + bytes_read, sec_buf + start, chunk);
+            bytes_read += chunk;
+            file_position += SECTOR_SIZE;
+        }
+
+        if (no_fat_chain)
+            curr_cluster++;
+        else
+            curr_cluster = next_cluster(vol, curr_cluster, fat_buf);
+    }
+
+    if (bytes_read_out)
+        *bytes_read_out = bytes_read;
+    return 0;
+}
+
 int append_file(mount_t *vol, const char *path, const uint8_t *data, uint64_t size) {
     char full[256];
     build_path(path, full);

@@ -404,11 +404,26 @@ static void emit_rm_instruction(Assembler *as, uint8_t opcode, int size,
   emit_modrm(as, reg, rm);
 }
 
+static void emit_x87_mem(Assembler *as, uint8_t opcode, int ext,
+                         AsmOperand operand) {
+  if (operand.kind != OPERAND_MEM)
+    error("assembler: x87 instruction requires a memory operand");
+  if (!operand.rip_relative && operand.base >= 8)
+    emit8(as, 0x41);
+  emit8(as, opcode);
+  emit_modrm(as, ext, operand);
+}
+
 static int suffix_size(char *mnemonic, char **base) {
-  if (!strcmp(mnemonic, "imul"))
+  *base = mnemonic;
+  if (!strcmp(mnemonic, "sub") || !strcmp(mnemonic, "imul") ||
+      !strcmp(mnemonic, "mul") || !strcmp(mnemonic, "sbb") ||
+      !strcmp(mnemonic, "shl") || !strcmp(mnemonic, "sal"))
+    return 0;
+  if (mnemonic[0] == 'f' || !strncmp(mnemonic, "movs", 4) ||
+      !strncmp(mnemonic, "movz", 4))
     return 0;
   size_t len = strlen(mnemonic);
-  *base = mnemonic;
   if (len < 2)
     return 0;
   char c = mnemonic[len - 1];
@@ -464,6 +479,17 @@ static int condition_code(char *mnemonic) {
     if (!strcmp(mnemonic, conditions[i].name))
       return conditions[i].code;
   return -1;
+}
+
+static int cmov_condition_code(char *mnemonic) {
+  if (strncmp(mnemonic, "cmov", 4))
+    return -1;
+  size_t len = strlen(mnemonic + 4);
+  if (!len || len > 3)
+    return -1;
+  char jcc[5] = {'j'};
+  memcpy(jcc + 1, mnemonic + 4, len + 1);
+  return condition_code(jcc);
 }
 
 static int set_condition_code(char *mnemonic) {
@@ -631,6 +657,12 @@ static void emit_instruction(Assembler *as, char *line) {
     *space++ = '\0';
   operands_text = trim(space);
 
+  if (!strcmp(line, "fstp") && !strcmp(operands_text, "%st(0)")) {
+    emit8(as, 0xdd);
+    emit8(as, 0xd8);
+    return;
+  }
+
   if (!strcmp(line, "lock")) {
     if (strncmp(operands_text, "cmpxchg ", 8))
       error("assembler: unsupported lock instruction: %s", operands_text);
@@ -649,6 +681,18 @@ static void emit_instruction(Assembler *as, char *line) {
     emit8(as, 0xc3);
     return;
   }
+  if (!strcmp(line, "nop")) {
+    emit8(as, 0x90);
+    return;
+  }
+  if (!strcmp(line, "leave")) {
+    emit8(as, 0xc9);
+    return;
+  }
+  if (!strcmp(line, "int3")) {
+    emit8(as, 0xcc);
+    return;
+  }
   if (!strcmp(line, "syscall")) {
     emit8(as, 0x0f); emit8(as, 0x05);
     return;
@@ -663,6 +707,28 @@ static void emit_instruction(Assembler *as, char *line) {
   }
   if (!strcmp(line, "cdq")) {
     emit8(as, 0x99);
+    return;
+  }
+  if (!strcmp(line, "fldz")) {
+    emit8(as, 0xd9); emit8(as, 0xee);
+    return;
+  }
+  if (!strcmp(line, "fchs")) {
+    emit8(as, 0xd9); emit8(as, 0xe0);
+    return;
+  }
+  if (!strcmp(line, "faddp") || !strcmp(line, "fmulp") ||
+      !strcmp(line, "fsubrp") || !strcmp(line, "fdivrp") ||
+      !strcmp(line, "fcomip") || !strcmp(line, "fucomip")) {
+    if (count != 0)
+      error("assembler: x87 stack instruction takes no operands");
+    emit8(as, !strcmp(line, "fcomip") || !strcmp(line, "fucomip")
+                 ? 0xdf : 0xde);
+    emit8(as, !strcmp(line, "faddp") ? 0xc1 :
+              !strcmp(line, "fmulp") ? 0xc9 :
+              !strcmp(line, "fsubrp") ? 0xe9 :
+              !strcmp(line, "fdivrp") ? 0xf9 :
+              !strcmp(line, "fcomip") ? 0xf1 : 0xe9);
     return;
   }
   if (!strcmp(line, "rep")) {
@@ -704,6 +770,71 @@ static void emit_instruction(Assembler *as, char *line) {
                 !strcmp(line, "xorpd") ? 0x66 : 0);
     emit8(as, 0x0f); emit8(as, 0x57);
     emit_modrm(as, ops[1].reg, ops[0]);
+    return;
+  }
+
+  if (!strcmp(line, "pxor")) {
+    if (count != 2 || !ops[0].xmm || !ops[1].xmm)
+      error("assembler: invalid packed SIMD xor operands");
+    emit_prefix(as, 0, false, ops[1].reg, ops[0], 0x66);
+    emit8(as, 0x0f); emit8(as, 0xef);
+    emit_modrm(as, ops[1].reg, ops[0]);
+    return;
+  }
+
+  bool int_to_float = !strcmp(base, "cvtsi2ss") ||
+                      !strcmp(base, "cvtsi2sd");
+  bool float_to_int = !strcmp(base, "cvttss2si") ||
+                      !strcmp(base, "cvttsd2si");
+  bool float_convert = !strcmp(base, "cvtss2sd") ||
+                       !strcmp(base, "cvtsd2ss");
+  if (int_to_float || float_to_int || float_convert) {
+    if (count != 2)
+      error("assembler: conversion instruction requires two operands");
+
+    uint8_t prefix = (!strcmp(base, "cvtsi2ss") ||
+                      !strcmp(base, "cvttss2si") ||
+                      !strcmp(base, "cvtss2sd")) ? 0xf3 : 0xf2;
+    uint8_t opcode = float_convert ? 0x5a :
+                     float_to_int ? 0x2c : 0x2a;
+    AsmOperand src = ops[0];
+    AsmOperand dest = ops[1];
+    int width;
+
+    if (int_to_float) {
+      if (src.kind != OPERAND_REG || src.xmm ||
+          dest.kind != OPERAND_REG || !dest.xmm)
+        error("assembler: invalid integer-to-float operands");
+      width = size ? size : src.size;
+      if (width != 4 && width != 8)
+        error("assembler: invalid integer source width");
+      emit_prefix(as, width, width == 8, dest.reg, src, prefix);
+      emit8(as, 0x0f); emit8(as, opcode);
+      emit_modrm(as, dest.reg, src);
+      return;
+    }
+
+    if (float_to_int) {
+      if ((src.kind != OPERAND_MEM &&
+           (src.kind != OPERAND_REG || !src.xmm)) ||
+          dest.kind != OPERAND_REG || dest.xmm)
+        error("assembler: invalid float-to-integer operands");
+      width = size ? size : dest.size;
+      if (width != 4 && width != 8)
+        error("assembler: invalid integer destination width");
+      emit_prefix(as, width, width == 8, dest.reg, src, prefix);
+      emit8(as, 0x0f); emit8(as, opcode);
+      emit_modrm(as, dest.reg, src);
+      return;
+    }
+
+    if ((src.kind != OPERAND_MEM &&
+         (src.kind != OPERAND_REG || !src.xmm)) ||
+        dest.kind != OPERAND_REG || !dest.xmm)
+      error("assembler: invalid float conversion operands");
+    emit_prefix(as, 0, false, dest.reg, src, prefix);
+    emit8(as, 0x0f); emit8(as, opcode);
+    emit_modrm(as, dest.reg, src);
     return;
   }
 
@@ -771,6 +902,18 @@ static void emit_instruction(Assembler *as, char *line) {
     return;
   }
 
+  cc = cmov_condition_code(base);
+  if (cc >= 0) {
+    if (count != 2 || ops[1].kind != OPERAND_REG || ops[1].xmm ||
+        (ops[0].kind != OPERAND_REG && ops[0].kind != OPERAND_MEM))
+      error("assembler: invalid conditional move operands");
+    int width = infer_size(size, ops[0], ops[1]);
+    emit_prefix(as, width, width == 8, ops[1].reg, ops[0], 0);
+    emit8(as, 0x0f); emit8(as, 0x40 + cc);
+    emit_modrm(as, ops[1].reg, ops[0]);
+    return;
+  }
+
   cc = set_condition_code(line);
   if (cc >= 0) {
     if (count != 1 || ops[0].kind != OPERAND_REG || ops[0].size != 1)
@@ -800,6 +943,8 @@ static void emit_instruction(Assembler *as, char *line) {
   int opcode_base = -1, ext = -1;
   if (!strcmp(base, "add")) { opcode_base = 0x00; ext = 0; }
   else if (!strcmp(base, "or")) { opcode_base = 0x08; ext = 1; }
+  else if (!strcmp(base, "adc")) { opcode_base = 0x10; ext = 2; }
+  else if (!strcmp(base, "sbb")) { opcode_base = 0x18; ext = 3; }
   else if (!strcmp(base, "and")) { opcode_base = 0x20; ext = 4; }
   else if (!strcmp(base, "sub")) { opcode_base = 0x28; ext = 5; }
   else if (!strcmp(base, "xor")) { opcode_base = 0x30; ext = 6; }
@@ -829,18 +974,44 @@ static void emit_instruction(Assembler *as, char *line) {
   }
 
   if (!strcmp(base, "imul")) {
-    if (count != 2 || ops[0].kind != OPERAND_REG ||
-        ops[0].xmm || (ops[1].kind != OPERAND_REG &&
-                       ops[1].kind != OPERAND_MEM))
-      error("assembler: unsupported imul form");
-    int width = size ? size : ops[1].size;
-    emit_prefix(as, width, width == 8, ops[1].reg, ops[0], 0);
-    emit8(as, 0x0f); emit8(as, 0xaf);
-    emit_modrm(as, ops[1].reg, ops[0]);
-    return;
+    if (count == 1) {
+      int width = infer_size(size, ops[0], ops[0]);
+      emit_prefix(as, width, width == 8, 5, ops[0], 0);
+      emit8(as, width == 1 ? 0xf6 : 0xf7);
+      emit_modrm(as, 5, ops[0]);
+      return;
+    }
+
+    if (count == 2 && ops[0].kind == OPERAND_REG &&
+        !ops[0].xmm && (ops[1].kind == OPERAND_REG ||
+                        ops[1].kind == OPERAND_MEM)) {
+      int width = size ? size : ops[1].size;
+      emit_prefix(as, width, width == 8, ops[1].reg, ops[0], 0);
+      emit8(as, 0x0f); emit8(as, 0xaf);
+      emit_modrm(as, ops[1].reg, ops[0]);
+      return;
+    }
+
+    if (count == 3 && ops[0].kind == OPERAND_IMM &&
+        ops[2].kind == OPERAND_REG && !ops[2].xmm &&
+        (ops[1].kind == OPERAND_REG || ops[1].kind == OPERAND_MEM)) {
+      int width = size ? size : ops[2].size;
+      bool short_imm = ops[0].imm >= -128 && ops[0].imm <= 127;
+      if (width == 8 && (ops[0].imm < INT32_MIN || ops[0].imm > INT32_MAX))
+        error("assembler: imul immediate is out of range");
+      emit_prefix(as, width, width == 8, ops[2].reg, ops[1], 0);
+      emit8(as, short_imm ? 0x6b : 0x69);
+      emit_modrm(as, ops[2].reg, ops[1]);
+      emit_value(as, (uint64_t)ops[0].imm,
+                 short_imm ? 1 : width == 2 ? 2 : 4);
+      return;
+    }
+
+    error("assembler: unsupported imul form");
   }
 
-  if (!strcmp(base, "cmpxchg") || !strcmp(base, "xchg")) {
+  if (!strcmp(base, "cmpxchg") || !strcmp(base, "xchg") ||
+      !strcmp(base, "xadd")) {
     if (count != 2 || ops[0].kind != OPERAND_REG ||
         ops[0].xmm || (ops[1].kind != OPERAND_REG &&
                        ops[1].kind != OPERAND_MEM))
@@ -850,6 +1021,9 @@ static void emit_instruction(Assembler *as, char *line) {
     if (!strcmp(base, "cmpxchg")) {
       emit8(as, 0x0f);
       emit8(as, width == 1 ? 0xb0 : 0xb1);
+    } else if (!strcmp(base, "xadd")) {
+      emit8(as, 0x0f);
+      emit8(as, width == 1 ? 0xc0 : 0xc1);
     } else {
       emit8(as, width == 1 ? 0x86 : 0x87);
     }
@@ -857,16 +1031,28 @@ static void emit_instruction(Assembler *as, char *line) {
     return;
   }
 
-  if (!strcmp(base, "div") || !strcmp(base, "idiv") ||
+  if (!strcmp(base, "mul") || !strcmp(base, "div") ||
+      !strcmp(base, "idiv") ||
       !strcmp(base, "neg") || !strcmp(base, "not")) {
     if (count != 1)
       error("assembler: unary arithmetic instruction requires one operand");
-    int ext = !strcmp(base, "div") ? 6 : !strcmp(base, "idiv") ? 7 :
+    int ext = !strcmp(base, "mul") ? 4 :
+              !strcmp(base, "div") ? 6 : !strcmp(base, "idiv") ? 7 :
               !strcmp(base, "not") ? 2 : 3;
     int width = infer_size(size, ops[0], ops[0]);
     emit_prefix(as, width, width == 8, ext, ops[0], 0);
     emit8(as, width == 1 ? 0xf6 : 0xf7);
     emit_modrm(as, ext, ops[0]);
+    return;
+  }
+
+  if (!strcmp(base, "bswap")) {
+    if (count != 1 || ops[0].kind != OPERAND_REG || ops[0].xmm ||
+        (ops[0].size != 4 && ops[0].size != 8))
+      error("assembler: bswap requires a 32-bit or 64-bit register");
+    emit_prefix(as, ops[0].size, ops[0].size == 8, 0, ops[0], 0);
+    emit8(as, 0x0f);
+    emit8(as, 0xc8 + (ops[0].reg & 7));
     return;
   }
 
@@ -903,26 +1089,100 @@ static void emit_instruction(Assembler *as, char *line) {
     return;
   }
 
-  if (!strcmp(base, "movzx") || !strcmp(base, "movzb") ||
-      !strcmp(base, "movzbl") || !strcmp(base, "movzwl") ||
-      !strcmp(base, "movsx") || !strcmp(base, "movsbl") ||
-      !strcmp(base, "movswl") || !strcmp(base, "movsxd")) {
+  if (!strcmp(base, "movzx") || !strcmp(base, "movsx") ||
+      !strcmp(base, "movzb") || !strcmp(base, "movzbl") ||
+      !strcmp(base, "movzwl") || !strcmp(base, "movzbq") ||
+      !strcmp(base, "movzwq") || !strcmp(base, "movsbl") ||
+      !strcmp(base, "movswl") || !strcmp(base, "movsbq") ||
+      !strcmp(base, "movswq") || !strcmp(base, "movsxd")) {
     if (count != 2 || ops[1].kind != OPERAND_REG)
       error("assembler: invalid sign/zero extension operands");
-    int source_width = !strcmp(line, "movzwl") || !strcmp(line, "movswl") ? 2 : 1;
     int dest_width = ops[1].size;
-    int opcode = (!strcmp(line, "movswl") || !strcmp(line, "movsbl") ||
-                  !strcmp(line, "movsx")) ? 0xbe : 0xb6;
-    if (source_width == 2)
-      opcode = opcode == 0xbe ? 0xbf : 0xb7;
     if (!strcmp(line, "movsxd")) {
       emit_prefix(as, 8, true, ops[1].reg, ops[0], 0);
       emit8(as, 0x63); emit_modrm(as, ops[1].reg, ops[0]);
     } else {
+      int source_width = !strcmp(line, "movzwl") ||
+                         !strcmp(line, "movzwq") ||
+                         !strcmp(line, "movswl") ||
+                         !strcmp(line, "movswq") ? 2 :
+                         !strcmp(line, "movzx") ||
+                         !strcmp(line, "movsx") ? ops[0].size : 1;
+      if (source_width != 1 && source_width != 2)
+        error("assembler: invalid sign/zero extension source width");
+      if (dest_width != 2 && dest_width != 4 && dest_width != 8)
+        error("assembler: invalid sign/zero extension destination width");
+      if (dest_width <= source_width)
+        error("assembler: sign/zero extension destination is not wider");
+      bool sign_extend = line[3] == 's';
+      int opcode = sign_extend ? 0xbe : 0xb6;
+      if (source_width == 2)
+        opcode = sign_extend ? 0xbf : 0xb7;
       emit_prefix(as, dest_width, dest_width == 8, ops[1].reg, ops[0], 0);
       emit8(as, 0x0f); emit8(as, opcode);
       emit_modrm(as, ops[1].reg, ops[0]);
     }
+    return;
+  }
+
+  if (!strcmp(line, "fldt")) {
+    emit_x87_mem(as, 0xdb, 5, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fldl")) {
+    emit_x87_mem(as, 0xdd, 0, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "flds")) {
+    emit_x87_mem(as, 0xd9, 0, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fstpt")) {
+    emit_x87_mem(as, 0xdb, 7, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fstpl")) {
+    emit_x87_mem(as, 0xdd, 3, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fstps")) {
+    emit_x87_mem(as, 0xd9, 3, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fildl")) {
+    emit_x87_mem(as, 0xdb, 0, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fildll") || !strcmp(line, "fildq")) {
+    emit_x87_mem(as, 0xdf, 5, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fistps")) {
+    emit_x87_mem(as, 0xdf, 3, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fistpl")) {
+    emit_x87_mem(as, 0xdb, 3, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fistpq")) {
+    emit_x87_mem(as, 0xdf, 7, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fadds")) {
+    emit_x87_mem(as, 0xd8, 0, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "faddl")) {
+    emit_x87_mem(as, 0xdc, 0, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fldcw")) {
+    emit_x87_mem(as, 0xd9, 5, ops[0]);
+    return;
+  }
+  if (!strcmp(line, "fnstcw")) {
+    emit_x87_mem(as, 0xd9, 7, ops[0]);
     return;
   }
 

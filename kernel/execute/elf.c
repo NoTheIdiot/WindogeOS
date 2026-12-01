@@ -517,7 +517,7 @@ status spawn(char* filename,
     return ELF_OK;
 }
 
-void run(char* filename, size_t file_size, int argc, char** argv) {
+int run(char* filename, size_t file_size, int argc, char** argv) {
     elf_process_t proc;
     uint64_t user_argv_ptr = 0;
 
@@ -530,7 +530,7 @@ void run(char* filename, size_t file_size, int argc, char** argv) {
 
     status st = spawn(filename, file_size, argc, argv, &proc, &user_argv_ptr);
     if (st != ELF_OK) {
-        return;
+        return -1;
     }
 
     sprintf("[ELF] Running %s (entry=0x%llx, stack=0x%llx, argc=%d, argv=0x%llx, osabi=0x%x)\n",
@@ -545,4 +545,5 @@ void run(char* filename, size_t file_size, int argc, char** argv) {
 
     program_unload(&proc);
     sprintf("[ELF] Process %s exited and unloaded\n", filename);
+    return 0;
 }
