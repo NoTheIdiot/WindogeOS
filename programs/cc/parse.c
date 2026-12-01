@@ -840,6 +840,22 @@ static Node *new_alloca(Node *sz) {
   return node;
 }
 
+static bool is_asm_keyword(Token *tok) {
+  return equal(tok, "asm") || equal(tok, "__asm") || equal(tok, "__asm__");
+}
+
+static char *read_asm_label(Token **rest, Token *tok) {
+  if (!is_asm_keyword(tok))
+    return NULL;
+
+  tok = skip(tok->next, "(");
+  if (tok->kind != TK_STR)
+    error_tok(tok, "expected register name in asm label");
+  char *reg = tok->str;
+  *rest = skip(tok->next, ")");
+  return reg;
+}
+
 // declaration = declspec (declarator ("=" expr)? ("," declarator ("=" expr)?)*)? ";"
 static Node *declaration(Token **rest, Token *tok, Type *basety, VarAttr *attr) {
   Node head = {};
@@ -856,9 +872,14 @@ static Node *declaration(Token **rest, Token *tok, Type *basety, VarAttr *attr) 
     if (!ty->name)
       error_tok(ty->name_pos, "variable name omitted");
 
+    char *asm_reg = NULL;
+    if (is_asm_keyword(tok))
+      asm_reg = read_asm_label(&tok, tok);
+
     if (attr && attr->is_static) {
       // static local variable
       Obj *var = new_anon_gvar(ty);
+      var->asm_reg = asm_reg;
       push_scope(get_ident(ty->name))->var = var;
       if (equal(tok, "="))
         gvar_initializer(&tok, tok->next, var);
@@ -878,6 +899,7 @@ static Node *declaration(Token **rest, Token *tok, Type *basety, VarAttr *attr) 
       // For example, `int x[n+2]` is translated to `tmp = n + 2,
       // x = alloca(tmp)`.
       Obj *var = new_lvar(get_ident(ty->name), ty);
+      var->asm_reg = asm_reg;
       Token *tok = ty->name;
       Node *expr = new_binary(ND_ASSIGN, new_vla_ptr(var, tok),
                               new_alloca(new_var_node(ty->vla_size, tok)),
@@ -888,6 +910,7 @@ static Node *declaration(Token **rest, Token *tok, Type *basety, VarAttr *attr) 
     }
 
     Obj *var = new_lvar(get_ident(ty->name), ty);
+    var->asm_reg = asm_reg;
     if (attr && attr->align)
       var->align = attr->align;
 
@@ -1513,19 +1536,74 @@ static bool is_typename(Token *tok) {
   return hashmap_get2(&map, tok->loc, tok->len) || find_typedef(tok);
 }
 
-// asm-stmt = "asm" ("volatile" | "inline")* "(" string-literal ")"
+static AsmOperand *read_asm_operands(Token **rest, Token *tok) {
+  AsmOperand head = {};
+  AsmOperand *cur = &head;
+
+  if (equal(tok, ":") || equal(tok, ")")) {
+    *rest = tok;
+    return NULL;
+  }
+
+  for (;;) {
+    if (tok->kind != TK_STR)
+      error_tok(tok, "expected asm operand constraint");
+
+    AsmOperand *op = calloc(1, sizeof(AsmOperand));
+    op->constraint = tok->str;
+    tok = skip(tok->next, "(");
+    op->expr = expr(&tok, tok);
+    tok = skip(tok, ")");
+    cur = cur->next = op;
+
+    if (!equal(tok, ","))
+      break;
+    tok = tok->next;
+  }
+
+  *rest = tok;
+  return head.next;
+}
+
+static void skip_asm_clobbers(Token **rest, Token *tok) {
+  while (!equal(tok, ")") && !equal(tok, ":")) {
+    if (tok->kind != TK_STR)
+      error_tok(tok, "expected asm clobber string");
+    tok = tok->next;
+    if (!equal(tok, ","))
+      break;
+    tok = tok->next;
+  }
+
+  if (equal(tok, ":"))
+    error_tok(tok, "asm goto is not supported");
+  *rest = tok;
+}
+
 static Node *asm_stmt(Token **rest, Token *tok) {
   Node *node = new_node(ND_ASM, tok);
   tok = tok->next;
 
-  while (equal(tok, "volatile") || equal(tok, "inline"))
+  while (equal(tok, "volatile") || equal(tok, "inline") ||
+         equal(tok, "__volatile__"))
     tok = tok->next;
 
   tok = skip(tok, "(");
   if (tok->kind != TK_STR || tok->ty->base->kind != TY_CHAR)
     error_tok(tok, "expected string literal");
   node->asm_str = tok->str;
-  *rest = skip(tok->next, ")");
+  tok = tok->next;
+
+  if (equal(tok, ":")) {
+    node->asm_outputs = read_asm_operands(&tok, tok->next);
+    if (equal(tok, ":")) {
+      node->asm_inputs = read_asm_operands(&tok, tok->next);
+      if (equal(tok, ":"))
+        skip_asm_clobbers(&tok, tok->next);
+    }
+  }
+
+  *rest = skip(tok, ")");
   return node;
 }
 
@@ -1705,7 +1783,7 @@ static Node *stmt(Token **rest, Token *tok) {
     return node;
   }
 
-  if (equal(tok, "asm"))
+  if (is_asm_keyword(tok))
     return asm_stmt(rest, tok);
 
   if (equal(tok, "goto")) {

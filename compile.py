@@ -687,9 +687,9 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
         "programs": add_directory(root_cluster, "programs"),
         "system": add_directory(root_cluster, "system"),
         "users": add_directory(root_cluster, "users"),
-        "include": add_directory(root_cluster, "include"),
-        "lib": add_directory(root_cluster, "lib"),
     }
+    directories["include"] = add_directory(directories["programs"], "include")
+    directories["libc"] = add_directory(directories["programs"], "libc")
 
     if include_cc_test:
         add_file(directories["users"], "cc-smoke.c", "tests/cc-smoke.c")
@@ -706,8 +706,8 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
 
     libc_obj = os.path.abspath(os.path.join("programs", f"bin-{architecture}", "libc.o"))
     if os.path.isfile(libc_obj):
-        add_file(directories["lib"], "libc.o", libc_obj)
-    add_file(directories["lib"], "libc.c", os.path.join("dogec", "stdlib.c"))
+        add_file(directories["libc"], "libc.o", libc_obj)
+    add_file(directories["libc"], "libc.c", os.path.join("dogec", "stdlib.c"))
 
     with open(partition_path, "wb") as partition_file:
         partition_file.write(image)

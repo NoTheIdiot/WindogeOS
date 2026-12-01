@@ -40,12 +40,15 @@ static void verror_at(char *filename, char *input, int line_no,
 
   // Print out the line.
   int indent = fprintf(stderr, "%s:%d: ", filename, line_no);
-  fprintf(stderr, "%.*s\n", (int)(end - line), line);
+  for (char *p = line; p < end; p++)
+    fputc(*p, stderr);
+  fputc('\n', stderr);
 
   // Show the error message.
   int pos = display_width(line, loc - line) + indent;
 
-  fprintf(stderr, "%*s", pos, ""); // print pos spaces.
+  for (int i = 0; i < pos; i++)
+    fputc(' ', stderr);
   fprintf(stderr, "^ ");
   vfprintf(stderr, fmt, ap);
   fprintf(stderr, "\n");

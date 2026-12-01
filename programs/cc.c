@@ -88,7 +88,7 @@ static bool take_arg(char *arg) {
 
 static void add_default_include_paths(char *argv0) {
   strarray_push(&include_paths, format("%s/include", cc_dirname(argv0)));
-  strarray_push(&include_paths, "/include");
+  strarray_push(&include_paths, "/programs/include");
   strarray_push(&include_paths, "/usr/local/include");
   strarray_push(&include_paths, "/usr/include/x86_64-linux-gnu");
   strarray_push(&include_paths, "/usr/include");
@@ -445,8 +445,8 @@ static char *generate_assembly(bool include_runtime) {
 
   tok = append_tokens(tok, must_tokenize_file(base_file));
   if (include_runtime) {
-    CC_TRACE("adding runtime source: /lib/libc.c");
-    tok = append_tokens(tok, must_tokenize_file("/lib/libc.c"));
+    CC_TRACE("adding runtime source: /programs/libc/libc.c");
+    tok = append_tokens(tok, must_tokenize_file("/programs/libc/libc.c"));
   }
   CC_TRACE("preprocessing begin: %s", base_file);
   tok = preprocess(tok);
