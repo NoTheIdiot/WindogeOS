@@ -164,7 +164,13 @@ static int test_doge_misc(void) {
     return 0;
 }
 
-__attribute__((noreturn, used)) void _start(void) {
+__attribute__((noreturn, used)) void _start(int argc, char **argv) {
+    if (argc == 2 && argv != NULL && strcmp(argv[1], "--fault") == 0) {
+        puts("Triggering a user-mode invalid-opcode fault...");
+        __asm__ volatile ("ud2");
+        __builtin_unreachable();
+    }
+
     puts("=== Test ===");
 
     int failures = 0;

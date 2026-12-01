@@ -6,6 +6,7 @@
 
 extern volatile struct limine_hhdm_request hhdm_request;
 extern volatile struct limine_memmap_request memmap_request;
+extern bool pmm_initialized;
 
 typedef struct free {
     struct free *next;
@@ -40,6 +41,10 @@ uint64_t alloc_page(void) {
         uint64_t phys = ((uint64_t)(uintptr_t)node - hhdm) & PTE_ADDR_MASK;
         zero_4k((uint8_t *)(uintptr_t)(phys + hhdm));
         return phys;
+    }
+
+    if (pmm_initialized) {
+        return 0;
     }
 
     /* 2. Fallback bump allocator across usable Limine memory regions */

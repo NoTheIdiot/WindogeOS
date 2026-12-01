@@ -42,6 +42,7 @@ static idtr_t      idtr;
 
 extern uint64_t isr_stub_table[IDT_STUB_COUNT];
 extern void idt_load(const idtr_t *idtr_ptr);
+__attribute__((noreturn)) extern void syscall_exit_to_launcher(void);
 
 static inline uint64_t read_cr2(void) {
     uint64_t val = 0;
@@ -135,6 +136,12 @@ interrupt_frame_t *isr_common_handler(interrupt_frame_t *frame) {
 
     if (frame->vector == 14) {
         print_page_fault_details(frame->error_code);
+    }
+
+    if (is_user && frame->vector < 32) {
+        printf("  Terminating faulting user process; kernel will continue.\n");
+        sprintf("  Terminating faulting user process; kernel will continue.\n");
+        syscall_exit_to_launcher();
     }
 
     while (1) {

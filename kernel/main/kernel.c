@@ -294,9 +294,6 @@ void windoge(void) {
     start_network();
     printf("[\033[92m wow \033[0m] Networking done\n");
 
-    printf("[\033[92m TEST \033[0m] Testing shit\n");
-    test_networking();
-
     sti();
 
     users_init();

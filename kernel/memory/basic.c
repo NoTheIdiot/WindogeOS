@@ -16,6 +16,7 @@ free_page_node_t *free_head = NULL;
 uintptr_t hhdm_offset = 0;
 uintptr_t kernel_pml4_phys = 0;
 uintptr_t current_pml4_phys = 0;
+bool pmm_initialized = false;
 
 static inline uintptr_t get_cr3(void) {
     uintptr_t cr3 = 0;
@@ -32,6 +33,12 @@ static inline void set_cr3(uintptr_t pml4_phys) {
 
 static inline void *phys_to_virt(uintptr_t phys) {
     return (void *)((phys & PAGE_ADDRESS_MASK) + hhdm_offset);
+}
+
+static void add_free_page_unchecked(uintptr_t phys_addr) {
+    free_page_node_t *page = (free_page_node_t *)phys_to_virt(phys_addr);
+    page->next = free_head;
+    free_head = page;
 }
 
 void zero_page_4k(void *virt_addr) {
@@ -105,6 +112,7 @@ void reset_page_pool(void) {
     if (!memmap || !hhdm_offset) return;
 
     free_head = NULL;
+    pmm_initialized = false;
     for (uint64_t i = 0; i < memmap->entry_count; i++) {
         struct limine_memmap_entry *entry = memmap->entries[i];
         if (!entry || entry->type != LIMINE_MEMMAP_USABLE) continue;
@@ -112,9 +120,10 @@ void reset_page_pool(void) {
         uint64_t start = ALIGN_UP(entry->base, PAGE_SIZE);
         uint64_t end   = ALIGN_DOWN(entry->base + entry->length, PAGE_SIZE);
         for (uint64_t addr = start; addr < end; addr += PAGE_SIZE) {
-            free_page((uintptr_t)addr);
+            add_free_page_unchecked((uintptr_t)addr);
         }
     }
+    pmm_initialized = true;
 }
 
 static void free_user_table_level(uintptr_t table_phys, int level) {
@@ -353,17 +362,6 @@ void init_memory(void) {
     }
 
     hhdm_offset = hhdm->offset;
-
-    for (uint64_t i = 0; i < memmap->entry_count; i++) {
-        struct limine_memmap_entry *entry = memmap->entries[i];
-        if (!entry || entry->type != LIMINE_MEMMAP_USABLE) continue;
-
-        uint64_t start = ALIGN_UP(entry->base, PAGE_SIZE);
-        uint64_t end   = ALIGN_DOWN(entry->base + entry->length, PAGE_SIZE);
-        for (uint64_t addr = start; addr < end; addr += PAGE_SIZE) {
-            free_page((uintptr_t)addr);
-        }
-    }
-
+    reset_page_pool();
     init_vmm();
 }
