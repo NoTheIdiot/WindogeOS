@@ -122,14 +122,24 @@ static Token *add_hideset(Token *tok, Hideset *hs) {
 }
 
 static Token *append(Token *tok1, Token *tok2) {
+  if (!tok1) {
+    fprintf(stderr, "[cc][preprocess] append received a NULL token list\n");
+    return tok2;
+  }
   if (tok1->kind == TK_EOF)
     return tok2;
 
   Token head = {};
   Token *cur = &head;
+  int copied = 0;
 
-  for (; tok1->kind != TK_EOF; tok1 = tok1->next)
+  for (; tok1 && tok1->kind != TK_EOF; tok1 = tok1->next) {
     cur = cur->next = copy_token(tok1);
+    copied++;
+  }
+  if (!tok1)
+    fprintf(stderr, "[cc][preprocess] append hit NULL after copying %d tokens\n",
+            copied);
   cur->next = tok2;
   return head.next;
 }

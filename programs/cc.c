@@ -3,6 +3,13 @@
 #include "../dogec/dogeio.h"
 #include "../dogec/string.h"
 
+#define CC_TRACE(...) do { \
+  fprintf(stderr, "[cc trace] "); \
+  fprintf(stderr, __VA_ARGS__); \
+  fprintf(stderr, "\n"); \
+  fflush(stderr); \
+} while (0)
+
 void codegen(Obj *prog, FILE *out);
 
 typedef enum {
@@ -400,9 +407,14 @@ static void print_dependencies(void) {
 }
 
 static Token *must_tokenize_file(char *path) {
+  CC_TRACE("tokenize begin: %s", path);
   Token *tok = tokenize_file(path);
   if (!tok)
     error("cannot open file: %s", path);
+  int count = 0;
+  for (Token *t = tok; t && t->kind != TK_EOF; t = t->next)
+    count++;
+  CC_TRACE("tokenize complete: %s (%d tokens)", path, count);
   return tok;
 }
 
@@ -418,6 +430,8 @@ static Token *append_tokens(Token *tok1, Token *tok2) {
 }
 
 static char *generate_assembly(bool include_runtime) {
+  CC_TRACE("assembly generation begin: input=%s runtime=%d",
+           base_file ? base_file : "(unset)", include_runtime);
   Token *tok = NULL;
 
   for (int i = 0; i < opt_include.len; i++) {
@@ -425,41 +439,57 @@ static char *generate_assembly(bool include_runtime) {
     char *path = fs_exists(incl) ? incl : search_include_paths(incl);
     if (!path)
       error("-include: %s: not found", incl);
+    CC_TRACE("adding forced include: %s", path);
     tok = append_tokens(tok, must_tokenize_file(path));
   }
 
   tok = append_tokens(tok, must_tokenize_file(base_file));
-  if (include_runtime)
+  if (include_runtime) {
+    CC_TRACE("adding runtime source: /lib/libc.c");
     tok = append_tokens(tok, must_tokenize_file("/lib/libc.c"));
+  }
+  CC_TRACE("preprocessing begin: %s", base_file);
   tok = preprocess(tok);
+  CC_TRACE("preprocessing complete: %s", base_file);
 
   if (opt_M || opt_MD) {
+    CC_TRACE("writing dependency output");
     print_dependencies();
     if (opt_M)
       return NULL;
   }
 
   if (opt_E) {
+    CC_TRACE("writing preprocessor output");
     print_tokens(tok);
     return NULL;
   }
 
+  CC_TRACE("parsing begin: %s", base_file);
   Obj *prog = parse(tok);
+  CC_TRACE("parsing complete: %s", base_file);
   char *assembly;
   size_t assembly_size;
   FILE *out = open_memstream(&assembly, &assembly_size);
   if (!out)
     error("cannot allocate assembly output buffer");
+  CC_TRACE("code generation begin: %s", base_file);
   codegen(prog, out);
   if (fclose(out) != 0)
     error("failed writing assembly output buffer");
+  CC_TRACE("code generation complete: %s (%llu bytes)", base_file,
+           (unsigned long long)assembly_size);
   return assembly;
 }
 
 static void cc1(void) {
+  CC_TRACE("cc1 begin: input=%s output=%s",
+           base_file ? base_file : "(unset)",
+           output_file ? output_file : "(unset)");
   char *assembly = generate_assembly(false);
   if (!assembly)
     return;
+  CC_TRACE("opening assembly output: %s", output_file);
   FILE *out = open_file(output_file);
   if (fputs(assembly, out) == EOF) {
     fclose(out);
@@ -467,6 +497,7 @@ static void cc1(void) {
   }
   if (fclose(out) != 0)
     error("cannot close output file: %s", output_file);
+  CC_TRACE("cc1 complete: %s", output_file);
 }
 
 static FileType get_file_type(char *filename) {
@@ -487,8 +518,14 @@ static FileType get_file_type(char *filename) {
 }
 
 void _start(int argc, char **argv) {
+  CC_TRACE("compiler entry: argc=%d argv0=%s",
+           argc, argc > 0 && argv[0] ? argv[0] : "(unset)");
+  CC_TRACE("initializing built-in macros");
   init_macros();
+  CC_TRACE("built-in macros initialized");
   parse_args(argc, argv);
+  CC_TRACE("arguments parsed: input_count=%d output=%s",
+           input_paths.len, opt_o ? opt_o : "(default)");
 
   if (opt_cc1) {
     add_default_include_paths(argv[0]);
@@ -521,19 +558,26 @@ void _start(int argc, char **argv) {
 
   if (!source)
     error("no C or assembly input file");
+  CC_TRACE("selected source: %s type=%d", source, source_type);
 
   if (source_type == FILE_C) {
     base_file = source;
     add_default_include_paths(argv[0]);
     if (opt_S || opt_E || opt_M || opt_MD) {
       output_file = opt_o ? opt_o : replace_extn(source, ".s");
+      CC_TRACE("C compile to assembly mode: output=%s", output_file);
       cc1();
     } else {
       char *assembly = generate_assembly(true);
-      if (assembly)
+      if (assembly) {
+        CC_TRACE("assembly and link begin: output=%s",
+                 opt_o ? opt_o : "a.out");
         assemble_and_link(assembly, opt_o ? opt_o : "a.out");
+        CC_TRACE("assembly and link complete");
+      }
     }
   } else if (source_type == FILE_ASM) {
+    CC_TRACE("assembly source loading begin: %s", source);
     FILE *in = fopen(source, "r");
     if (!in)
       error("cannot open assembly source: %s", source);
@@ -552,8 +596,11 @@ void _start(int argc, char **argv) {
     }
     fclose(in);
     fclose(mem);
+    CC_TRACE("assembly source loaded: %s (%llu bytes)", source,
+             (unsigned long long)assembly_size);
     assemble_and_link(assembly, opt_o ? opt_o : "a.out");
   }
 
+  CC_TRACE("compiler exiting successfully");
   doge_exit();
 }
