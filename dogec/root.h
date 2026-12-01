@@ -36,7 +36,8 @@ enum {
     DOGE_REBOOT       = 0x07,
     DOGE_SHUTDOWN     = 0x08,
     DOGE_GET_CPU_NAME = 0x09,
-    DOGE_GET_RAM      = 0x0A
+    DOGE_GET_RAM      = 0x0A,
+    DOGE_GET_DATE     = 0x0B
 };
 
 enum {
@@ -394,6 +395,12 @@ static inline uint64_t root_doge(uint32_t opcode, ...) {
             char *buf = va_arg(args, char *);
             uint64_t size = va_arg(args, uint64_t);
             ret = syscall_3(DOGE, DOGE_GET_TIME, (uint64_t)buf, size);
+            break;
+        }
+        case DOGE_GET_DATE: {
+            char *buf = va_arg(args, char *);
+            uint64_t size = va_arg(args, uint64_t);
+            ret = syscall_3(DOGE, DOGE_GET_DATE, (uint64_t)buf, size);
             break;
         }
         case DOGE_BEEP: {

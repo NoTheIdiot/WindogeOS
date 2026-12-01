@@ -258,6 +258,13 @@ static inline int64_t get_time_str(char *buf, uint64_t size) {
     return (int64_t)res;
 }
 
+static inline int64_t get_date_str(char *buf, uint64_t size) {
+    if (!buf || size == 0) return -1;
+    uint64_t res = root_doge(DOGE_GET_DATE, buf, size);
+    if (doge_is_err(res)) return -1;
+    return (int64_t)res;
+}
+
 static inline int64_t get_cpu_name(char *buf, uint64_t size) {
     if (!buf || size == 0) return -1;
     uint64_t res = root_doge(DOGE_GET_CPU_NAME, buf, size);

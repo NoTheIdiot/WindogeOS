@@ -30,7 +30,8 @@ enum {
     DOGE_BEEP     = 0x05,
     DOGE_RAND     = 0x06,
     DOGE_REBOOT   = 0x07,
-    DOGE_SHUTDOWN = 0x08
+    DOGE_SHUTDOWN = 0x08,
+    DOGE_GET_DATE = 0x0B
 };
 
 enum {

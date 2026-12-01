@@ -457,6 +457,23 @@ static inline uint64_t handle_doge(registers_t *regs) {
             return (uint64_t)len;
         }
 
+        case DOGE_GET_DATE: {
+            char *user_buf = (char *)regs->rsi;
+            size_t buf_size = (size_t)regs->rdx;
+
+            update_time();
+            const char *date = get_date();
+            size_t len = strlen(date);
+            if (!user_buf || buf_size <= len ||
+                !is_valid_user_ptr(user_buf, len + 1)) {
+                return ERR_BAD_PTR;
+            }
+            if (!copy_to_user(user_buf, date, len + 1)) {
+                return ERR_BAD_PTR;
+            }
+            return (uint64_t)len;
+        }
+
         case DOGE_BEEP: {
             uint64_t hz   = regs->rsi;
             uint64_t time = regs->rdx;
