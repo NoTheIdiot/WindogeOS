@@ -10,7 +10,8 @@ not unix
 Most x86_64 CPUs will work. Intel Atoms, early Pentiums (2000-2010), and Core 2 Duos are well tested
 and very compatible.
 
-Literally just 6MB of SSD and 4-5MB of RAM (i forgot to change readme lol)
+Literally just 6MB of SSD and 6MB of RAM for booting.
+24MB if want to use CC
 
 ## Updates
 To see updates, read commits and release descriptions.
@@ -33,7 +34,7 @@ If you are on Windows, install WSL with `wsl --install Ubuntu`.
   This does not require `sudo`.
 
   Run `python3 compile.py run` to rebuild and boot the disk image in QEMU.
-  
+
 ### Booting on real hardware (very wow)
 __*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test 
 machine or an older spare machine is a better idea.
