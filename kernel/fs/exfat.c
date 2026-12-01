@@ -557,7 +557,7 @@ int mount(mount_t *vol, uint8_t *cluster_buf) {
     exfat_start_sector boot;
     vol->poffset_bytes = 0;
 
-    if (read_offset(vol, 0, &boot, 1) != 0) {
+    if (read_offset(vol, 0, (uint8_t *)&boot, 1) != 0) {
         sprintf("[BAD] disk read failure, SATA driver bad.\n");
         return -256;
     }
@@ -1357,6 +1357,11 @@ int list_dir(mount_t *vol,
 int delete_file(mount_t *vol, const char *path) {
     char full[256];
     build_path(path, full);
+    if (strncasecmp(full, "/system", 7) == 0 &&
+        (full[7] == '\0' || full[7] == '/')) {
+        sprintf("[FS] refusing to delete protected system path: %s\n", full);
+        return -1;
+    }
 
     char parent_path[256];
     char file_name[256];

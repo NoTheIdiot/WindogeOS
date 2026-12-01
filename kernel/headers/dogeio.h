@@ -54,6 +54,7 @@ typedef __builtin_va_list va_list;
 
 void clear(void);
 void set_font(const uint8_t *font);
+void set_default_text_color(uint32_t color);
 void putchar_at(char c, uint32_t x, uint32_t y);
 void putchar(char c);
 void vprintf(const char *fmt, va_list ap);

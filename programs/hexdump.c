@@ -56,21 +56,12 @@ static void print_hex_line(uint64_t offset, const uint8_t *bytes, size_t count) 
 }
 
 static int dump_file(const char *path) {
-    fs_t file_stat;
+    doge_fs_stat_t file_stat;
     memset(&file_stat, 0, sizeof(file_stat));
     int stat_rc = fs_stat(path, &file_stat);
 
-    printf("dbg: stat_rc=%d is_dir=%llu size=%llu\n",
-           stat_rc,
-           (unsigned long long)file_stat.is_dir,
-           (unsigned long long)file_stat.size);
-
     if (stat_rc != 0) {
         printf("hexdump: unable to access %s\n", path);
-        return 1;
-    }
-    if (file_stat.is_dir != 0) {
-        puts("hexdump: path is a directory");
         return 1;
     }
 

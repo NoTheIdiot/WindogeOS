@@ -1,3 +1,6 @@
+#!/usr/bin/env python3
+
+import argparse
 import os
 import sys
 import shutil
@@ -131,6 +134,42 @@ def find_clang():
         if path:
             return path
     return "clang"
+
+
+def clean_build_artifacts():
+    removed = []
+    for path in (
+        "kernel.elf",
+        f"{boot_image_config['name']}.img",
+        "qemu.log",
+        "windoge.log",
+        "net.pcap",
+    ):
+        if os.path.isfile(path) or os.path.islink(path):
+            os.remove(path)
+            removed.append(path)
+
+    for root in ("kernel", "programs"):
+        if not os.path.isdir(root):
+            continue
+        for name in os.listdir(root):
+            if name.startswith("bin-"):
+                path = os.path.join(root, name)
+                if os.path.isdir(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                    removed.append(path)
+
+    cache_dir = "__pycache__"
+    if os.path.isdir(cache_dir):
+        shutil.rmtree(cache_dir, ignore_errors=True)
+        removed.append(cache_dir)
+
+    if removed:
+        print("[CLEAN] Removed:")
+        for path in removed:
+            print(f"  {path}")
+    else:
+        print("[CLEAN] No generated build artifacts found")
 
 
 def compile_kernel_binary():
@@ -1011,12 +1050,24 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
 
 
 if __name__ == "__main__":
-    requested_action = (
-        sys.argv[1]
-        if len(sys.argv) > 1
-        else "all-img"
+    parser = argparse.ArgumentParser(
+        description="Build and run WindogeOS",
+        epilog="Set ARCH and FIRMWARE environment variables to select a target, "
+               "for example: ARCH=x86_64 FIRMWARE=UEFI python3 compile.py build",
     )
-    if requested_action in ["all-img", "all"]:
+    subparsers = parser.add_subparsers(dest="action")
+
+    subparsers.add_parser("build", aliases=["all", "all-img"], help="build the disk image")
+    subparsers.add_parser("run", aliases=["run-img"], help="build and run the disk image")
+    subparsers.add_parser("test-cc", help="build and run the C compiler smoke test")
+    subparsers.add_parser("test-net", help="build and run the network test")
+    subparsers.add_parser("clean", help="remove generated build artifacts")
+    subparsers.add_parser("status", help="show the active target and generated files")
+
+    args = parser.parse_args()
+    requested_action = args.action or "build"
+
+    if requested_action in ["build", "all", "all-img"]:
         generate_hdd_image()
     elif requested_action in ["run", "run-img"]:
         execute_qemu_hdd()
@@ -1037,5 +1088,13 @@ if __name__ == "__main__":
             expected_output="NET_TEST_OK",
             timeout_seconds=120,
         )
-    else:
-        sys.exit(f"Error: Unknown action '{requested_action}'.")
+    elif requested_action == "clean":
+        clean_build_artifacts()
+    elif requested_action == "status":
+        image_path = f"{boot_image_config['name']}.img"
+        kernel_path = "kernel.elf"
+        print(f"Target: {architecture}")
+        print(f"Firmware: {firmware_mode}")
+        print(f"Kernel: {'present' if os.path.isfile(kernel_path) else 'missing'}")
+        print(f"Disk image: {'present' if os.path.isfile(image_path) else 'missing'} "
+              f"({image_path})")

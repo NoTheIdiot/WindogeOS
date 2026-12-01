@@ -18,6 +18,7 @@ static uint32_t cursor_x = 0;
 static uint32_t cursor_y = 0;
 static uint32_t background_color = COLOR_BLACK;
 static uint32_t text_color       = COLOR_GRAY;
+static uint32_t default_text_color = COLOR_GRAY;
 static const uint8_t *current_font = vga_text;
 
 static const uint32_t ansi_colors[16] = {
@@ -186,6 +187,11 @@ void set_font(const uint8_t *font) {
     }
 }
 
+void set_default_text_color(uint32_t color) {
+    default_text_color = color;
+    text_color = color;
+}
+
 void putchar_at(char c, uint32_t x, uint32_t y) {
     if ((uint8_t)c >= 128) {
         c = ' ';
@@ -240,19 +246,19 @@ static void newline(void) {
 
 static void apply_ansi_sgr(void) {
     if (ansi_param_count == 0) {
-        text_color = COLOR_GRAY;
+        text_color = default_text_color;
         background_color = COLOR_BLACK;
         return;
     }
     for (int i = 0; i < ansi_param_count; i++) {
         uint32_t code = ansi_params[i];
         if (code == 0) {
-            text_color = COLOR_GRAY;
+            text_color = default_text_color;
             background_color = COLOR_BLACK;
         } else if (code >= 30 && code <= 37) {
             text_color = ansi_colors[code - 30];
         } else if (code == 39) {
-            text_color = COLOR_GRAY;
+            text_color = default_text_color;
         } else if (code >= 40 && code <= 47) {
             background_color = ansi_colors[code - 40];
         } else if (code == 49) {

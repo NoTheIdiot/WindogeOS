@@ -129,5 +129,5 @@ def analyze_exceptions(filename="qemu.log"):
             print()
 
 if __name__ == "__main__":
-    target_log = sys.argv if len(sys.argv) > 1 else "qemu.log"
+    target_log = sys.argv[1] if len(sys.argv) > 1 else "qemu.log"
     analyze_exceptions(target_log)

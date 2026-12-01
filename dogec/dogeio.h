@@ -61,8 +61,11 @@ static inline int clear(void) {
     return printf("\033[2J\033[H");
 }
 
-static inline void doge_exit(void) {
+static inline _Noreturn void doge_exit(void) {
     root_doge(DOGE_EXIT);
+    for (;;) {
+        __asm__ volatile ("hlt");
+    }
 }
 
 #endif /* __DOGE_HAVE_IO_HELPERS */

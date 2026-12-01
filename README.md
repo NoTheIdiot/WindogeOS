@@ -29,16 +29,19 @@ If you are on Windows, install WSL with `wsl --install Ubuntu`.
 
 - cd into project directory (`cd WindogeOS`)
 
-- compile source code: `python compile.py`
+- compile source code: `python3 compile.py build`
   This does not require `sudo`.
 
-  Run `python compile.py run-img` to boot the existing disk image in QEMU.
+  Run `python3 compile.py run` to rebuild and boot the disk image in QEMU.
   Run `python3 compile.py test-net` to build and boot QEMU, then check ICMP
   ping and a TCP connection to `1.1.1.1:443`. This TCP transport is a base
   for HTTPS; TLS is not implemented yet.
   From the shell, run `/programs/ping <IPv4 address> [count]`. The libc
   wrappers in `dogec/dogeio.h` expose `net_ping_ipv4` and the TCP
   `tcp_connect`/`tcp_send`/`tcp_recv`/`tcp_close` calls.
+  Run `/system/settings` to choose the default shell, one of the bundled
+  terminal fonts, or a terminal text color. Changes are saved in `.windoge`
+  and take effect after reboot.
 
 ### Booting on real hardware (very wow)
 __*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test 

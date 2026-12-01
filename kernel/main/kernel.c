@@ -137,6 +137,104 @@ static void load_default_shell_config(char *out_shell, size_t out_size) {
     }
 }
 
+static void load_default_font_config(void) {
+    char buf[512];
+    int bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
+    if (bytes_read <= 0 || (size_t)bytes_read >= sizeof(buf)) {
+        set_font(vga_text);
+        return;
+    }
+    buf[bytes_read] = '\0';
+
+    const uint8_t *font = vga_text;
+    char *line = buf;
+    while (*line != '\0') {
+        char *next_line = line;
+        while (*next_line != '\0' && *next_line != '\n' && *next_line != '\r') {
+            next_line++;
+        }
+        if (*next_line != '\0') {
+            *next_line++ = '\0';
+            while (*next_line == '\n' || *next_line == '\r') {
+                next_line++;
+            }
+        }
+
+        if (strcmp(line, "font=terminus") == 0) {
+            font = terminus;
+        } else if (strcmp(line, "font=ubuntu_mono") == 0) {
+            font = ubuntu_mono;
+        } else if (strcmp(line, "font=tamzen") == 0) {
+            font = tamzen;
+        } else if (strcmp(line, "font=spleen") == 0) {
+            font = spleen;
+        } else if (strcmp(line, "font=vga_text") == 0) {
+            font = vga_text;
+        }
+        line = next_line;
+    }
+    set_font(font);
+}
+
+static void load_default_color_config(void) {
+    char buf[512];
+    int bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
+    if (bytes_read <= 0 || (size_t)bytes_read >= sizeof(buf)) {
+        set_default_text_color(COLOR_GRAY);
+        return;
+    }
+    buf[bytes_read] = '\0';
+
+    uint32_t color = COLOR_GRAY;
+    char *line = buf;
+    while (*line != '\0') {
+        char *next_line = line;
+        while (*next_line != '\0' && *next_line != '\n' && *next_line != '\r') {
+            next_line++;
+        }
+        if (*next_line != '\0') {
+            *next_line++ = '\0';
+            while (*next_line == '\n' || *next_line == '\r') {
+                next_line++;
+            }
+        }
+
+        if (strcmp(line, "color=red") == 0) {
+            color = COLOR_RED;
+        } else if (strcmp(line, "color=green") == 0) {
+            color = COLOR_GREEN;
+        } else if (strcmp(line, "color=yellow") == 0) {
+            color = COLOR_YELLOW;
+        } else if (strcmp(line, "color=blue") == 0) {
+            color = COLOR_BLUE;
+        } else if (strcmp(line, "color=magenta") == 0) {
+            color = COLOR_MAGENTA;
+        } else if (strcmp(line, "color=cyan") == 0) {
+            color = COLOR_CYAN;
+        } else if (strcmp(line, "color=white") == 0) {
+            color = COLOR_WHITE;
+        } else if (strcmp(line, "color=bright_black") == 0) {
+            color = COLOR_BRIGHT_BLACK;
+        } else if (strcmp(line, "color=bright_red") == 0) {
+            color = COLOR_BRIGHT_RED;
+        } else if (strcmp(line, "color=bright_green") == 0) {
+            color = COLOR_BRIGHT_GREEN;
+        } else if (strcmp(line, "color=bright_yellow") == 0) {
+            color = COLOR_BRIGHT_YELLOW;
+        } else if (strcmp(line, "color=bright_blue") == 0) {
+            color = COLOR_BRIGHT_BLUE;
+        } else if (strcmp(line, "color=bright_magenta") == 0) {
+            color = COLOR_BRIGHT_MAGENTA;
+        } else if (strcmp(line, "color=bright_cyan") == 0) {
+            color = COLOR_BRIGHT_CYAN;
+        } else if (strcmp(line, "color=bright_white") == 0) {
+            color = COLOR_BRIGHT_WHITE;
+        }
+        line = next_line;
+    }
+    set_default_text_color(color);
+}
+
 static void prompt_default_shell(char *out_shell, size_t out_size) {
     char choice[MAX_SHELL_PATH];
 
@@ -287,6 +385,9 @@ void windoge(void) {
         halt();
     }
     printf("[\033[92m wow \033[0m] Mount done\n");
+    load_default_font_config();
+    load_default_color_config();
+    clear();
     printf("[\033[96m ... \033[0m] Init System Calls\n");
     init_syscalls();
     printf("[\033[92m wow \033[0m] System Calls done\n");
