@@ -88,13 +88,8 @@ static int save_default_shell_config(const char *shell_path) {
     buf[p_len + s_len] = '\n';
     buf[p_len + s_len + 1] = '\0';
 
-    if (!fs_exists(WINDOGE_CONFIG_PATH)) {
-        if (fs_create(WINDOGE_CONFIG_PATH) < 0) {
-            return -1;
-        }
-    }
+    fs_create(WINDOGE_CONFIG_PATH);
 
-    /* Replace with your fs write call if your API takes different arguments */
     return fs_write(WINDOGE_CONFIG_PATH, buf, strlen(buf));
 }
 
@@ -295,6 +290,7 @@ static void create_account_setup(void) {
     char confirm[64];
     char selected_shell[MAX_SHELL_PATH];
 
+    fs_create(WINDOGE_CONFIG_PATH);
     while (1) {
         clear();
         printf("WindogeOS Account Setup\nWelcome to WindogeOS setup. Create an account, select shell and thats it.\n\n");
