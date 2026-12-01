@@ -1067,6 +1067,141 @@ static void gen_expr(Node *node) {
   error_tok(node->tok, "invalid expression");
 }
 
+static InlineAsmOperand *asm_operand_at(Node *node, int index) {
+  for (InlineAsmOperand *op = node->asm_outputs; op; op = op->next)
+    if (index-- == 0)
+      return op;
+  for (InlineAsmOperand *op = node->asm_inputs; op; op = op->next)
+    if (index-- == 0)
+      return op;
+  error_tok(node->tok, "asm operand index is out of range");
+}
+
+static bool is_asm_output(Node *node, InlineAsmOperand *target) {
+  for (InlineAsmOperand *op = node->asm_outputs; op; op = op->next)
+    if (op == target)
+      return true;
+  return false;
+}
+
+static char *asm_register(Node *node, InlineAsmOperand *op, bool output) {
+  char *constraint = op->constraint;
+  if (output && (*constraint == '=' || *constraint == '+'))
+    constraint++;
+
+  if (!strcmp(constraint, "a"))
+    return "%rax";
+  if (!output && !strcmp(constraint, "D"))
+    return "%rdi";
+  if (!output && !strcmp(constraint, "S"))
+    return "%rsi";
+  if (!output && !strcmp(constraint, "d"))
+    return "%rdx";
+
+  if (!output && !strcmp(constraint, "r") &&
+      op->expr->kind == ND_VAR && op->expr->var->asm_reg) {
+    char *reg = op->expr->var->asm_reg;
+    static char *names[] = {
+      "rax", "rbx", "rcx", "rdx", "rsi", "rdi",
+      "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+    };
+    static char *registers[] = {
+      "%rax", "%rbx", "%rcx", "%rdx", "%rsi", "%rdi",
+      "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15",
+    };
+    for (int i = 0; i < sizeof(names) / sizeof(*names); i++)
+      if (!strcmp(reg, names[i]))
+        return registers[i];
+  }
+
+  error_tok(node->tok, "unsupported asm constraint: %s", op->constraint);
+}
+
+static char *asm_template(Node *node) {
+  size_t len = 0;
+  for (char *p = node->asm_str; *p; p++) {
+    if (*p == '%' && p[1] == '%') {
+      p++;
+      len++;
+    } else if (*p == '%' && isdigit((unsigned char)p[1])) {
+      int index = 0;
+      for (p++; isdigit((unsigned char)*p); p++)
+        index = index * 10 + (*p - '0');
+      p--;
+      InlineAsmOperand *op = asm_operand_at(node, index);
+      len += strlen(asm_register(node, op, is_asm_output(node, op)));
+    } else {
+      len++;
+    }
+  }
+
+  char *buf = cc_alloc_raw(len + 1);
+  if (!buf)
+    error_tok(node->tok, "cannot allocate asm template");
+  char *out = buf;
+  for (char *p = node->asm_str; *p; p++) {
+    if (*p == '%' && p[1] == '%') {
+      *out++ = *++p;
+    } else if (*p == '%' && isdigit((unsigned char)p[1])) {
+      int index = 0;
+      for (p++; isdigit((unsigned char)*p); p++)
+        index = index * 10 + (*p - '0');
+      p--;
+      InlineAsmOperand *op = asm_operand_at(node, index);
+      char *reg = asm_register(node, op, is_asm_output(node, op));
+      while (*reg)
+        *out++ = *reg++;
+    } else {
+      *out++ = *p;
+    }
+  }
+  *out = '\0';
+  return buf;
+}
+
+static void gen_asm(Node *node) {
+  for (InlineAsmOperand *op = node->asm_outputs; op; op = op->next) {
+    if (op->constraint[0] == '+') {
+      gen_expr(op->expr);
+      char *reg = asm_register(node, op, true);
+      if (strcmp(reg, "%rax"))
+        println("  mov %%rax, %s", reg);
+    } else if (op->constraint[0] != '=') {
+      error_tok(node->tok, "invalid asm output constraint: %s", op->constraint);
+    }
+  }
+
+  for (InlineAsmOperand *op = node->asm_inputs; op; op = op->next) {
+    char *reg = asm_register(node, op, false);
+    gen_expr(op->expr);
+    if (strcmp(reg, "%rax"))
+      println("  mov %%rax, %s", reg);
+  }
+
+  println("  %s", asm_template(node));
+
+  for (InlineAsmOperand *op = node->asm_outputs; op; op = op->next) {
+    char *reg = asm_register(node, op, true);
+    if (strcmp(reg, "%rax"))
+      println("  mov %s, %%rax", reg);
+    if (op->expr->ty->kind == TY_STRUCT || op->expr->ty->kind == TY_UNION)
+      error_tok(node->tok, "struct asm outputs are not supported");
+
+    push();
+    gen_addr(op->expr);
+    println("  mov %%rax, %%rdi");
+    pop("%rax");
+    if (op->expr->ty->size == 1)
+      println("  mov %%al, (%%rdi)");
+    else if (op->expr->ty->size == 2)
+      println("  mov %%ax, (%%rdi)");
+    else if (op->expr->ty->size == 4)
+      println("  mov %%eax, (%%rdi)");
+    else
+      println("  mov %%rax, (%%rdi)");
+  }
+}
+
 static void gen_stmt(Node *node) {
   println("  .loc %d %d", node->tok->file->file_no, node->tok->line_no);
 
@@ -1180,7 +1315,7 @@ static void gen_stmt(Node *node) {
     gen_expr(node->lhs);
     return;
   case ND_ASM:
-    println("  %s", node->asm_str);
+    gen_asm(node);
     return;
   }
 

@@ -1536,9 +1536,9 @@ static bool is_typename(Token *tok) {
   return hashmap_get2(&map, tok->loc, tok->len) || find_typedef(tok);
 }
 
-static AsmOperand *read_asm_operands(Token **rest, Token *tok) {
-  AsmOperand head = {};
-  AsmOperand *cur = &head;
+static InlineAsmOperand *read_asm_operands(Token **rest, Token *tok) {
+  InlineAsmOperand head = {};
+  InlineAsmOperand *cur = &head;
 
   if (equal(tok, ":") || equal(tok, ")")) {
     *rest = tok;
@@ -1549,10 +1549,11 @@ static AsmOperand *read_asm_operands(Token **rest, Token *tok) {
     if (tok->kind != TK_STR)
       error_tok(tok, "expected asm operand constraint");
 
-    AsmOperand *op = calloc(1, sizeof(AsmOperand));
+    InlineAsmOperand *op = calloc(1, sizeof(InlineAsmOperand));
     op->constraint = tok->str;
     tok = skip(tok->next, "(");
     op->expr = expr(&tok, tok);
+    add_type(op->expr);
     tok = skip(tok, ")");
     cur = cur->next = op;
 

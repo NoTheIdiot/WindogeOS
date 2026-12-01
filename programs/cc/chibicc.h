@@ -497,7 +497,7 @@ typedef enum {
 } NodeKind;
 
 // AST node type
-typedef struct AsmOperand AsmOperand;
+typedef struct InlineAsmOperand InlineAsmOperand;
 struct Node {
   NodeKind kind; // Node kind
   Node *next;    // Next node
@@ -545,8 +545,8 @@ struct Node {
 
   // "asm" string literal
   char *asm_str;
-  AsmOperand *asm_outputs;
-  AsmOperand *asm_inputs;
+  InlineAsmOperand *asm_outputs;
+  InlineAsmOperand *asm_inputs;
 
   // Atomic compare-and-swap
   Node *cas_addr;
@@ -565,8 +565,8 @@ struct Node {
   long double fval;
 };
 
-struct AsmOperand {
-  AsmOperand *next;
+struct InlineAsmOperand {
+  InlineAsmOperand *next;
   char *constraint;
   Node *expr;
 };
