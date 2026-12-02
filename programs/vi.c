@@ -2,9 +2,12 @@
 #include "../dogec/stdio.h"
 #include "../dogec/string.h"
 
-#define VI_LINES 96
-#define VI_LINE_LEN 96
-#define VI_SCREEN_LINES 18
+#define VI_COLS         160
+#define VI_ROWS         67
+#define VI_LINES        256
+#define VI_LINE_LEN     160
+#define VI_SCREEN_LINES (VI_ROWS - 2)
+#define VI_VIEW_COLS    (VI_COLS - 1)
 
 enum {
     MODE_NORMAL,
@@ -23,21 +26,82 @@ static int dirty;
 
 static int length(const char *s) {
     int n = 0;
-    while (s[n]) n++;
+    while (s && s[n]) n++;
     return n;
 }
 
 static void copy(char *dst, const char *src, int cap) {
     int i = 0;
-    while (i < cap - 1 && src[i]) {
-        dst[i] = src[i];
-        i++;
+    if (!dst || cap <= 0) return;
+    if (src) {
+        while (i < cap - 1 && src[i]) {
+            dst[i] = src[i];
+            i++;
+        }
     }
     dst[i] = '\0';
 }
 
 static void set_message(const char *value) {
-    copy(message, value, sizeof(message));
+    copy(message, value ? value : "", sizeof(message));
+}
+
+static void append_str(char *dst, size_t cap, size_t *pos, const char *src) {
+    if (!dst || !pos || !src || *pos + 1 >= cap) return;
+    size_t i = 0;
+    while (src[i] != '\0' && *pos + 1 < cap) {
+        dst[(*pos)++] = src[i++];
+    }
+    dst[*pos] = '\0';
+}
+
+static void append_ch(char *dst, size_t cap, size_t *pos, char ch) {
+    if (!dst || !pos || *pos + 1 >= cap) return;
+    dst[(*pos)++] = ch;
+    dst[(*pos)] = '\0';
+}
+
+static void format_screen_row(char *out, size_t cap, const char *s, int cursor_pos, bool add_nl) {
+    size_t pos = 0;
+    out[0] = '\0';
+
+    int line_length = length(s);
+    int left = 0;
+    if (cursor_pos >= VI_VIEW_COLS) {
+        left = cursor_pos - VI_VIEW_COLS + 1;
+    }
+
+    int printed = 0;
+    for (int x = left; x <= line_length && printed < VI_VIEW_COLS; x++) {
+        if (cursor_pos >= 0 && x == cursor_pos) {
+            append_ch(out, cap, &pos, '|');
+            printed++;
+            if (printed >= VI_VIEW_COLS) break;
+        }
+        if (x < line_length) {
+            append_ch(out, cap, &pos, s[x]);
+            printed++;
+        }
+    }
+
+    while (printed < VI_VIEW_COLS) {
+        append_ch(out, cap, &pos, ' ');
+        printed++;
+    }
+
+    if (add_nl) {
+        append_ch(out, cap, &pos, '\n');
+    }
+}
+
+static void write_row_if_changed(int screen_y, const char *new_row, char prev[VI_ROWS][VI_COLS + 4], bool *valid) {
+    if (!(*valid) || strcmp(new_row, prev[screen_y]) != 0) {
+        copy(prev[screen_y], new_row, VI_COLS + 4);
+        char move_seq[32];
+        snprintf(move_seq, sizeof(move_seq), "\x1b[%d;1H", screen_y + 1);
+        print_str(move_seq);
+        print_str(new_row);
+    }
 }
 
 static int read_command(char *out, int cap) {
@@ -51,17 +115,28 @@ static int read_command(char *out, int cap) {
         }
         if (key == 27) return 0;
         if (key == '\r' || key == '\n') {
-            putchar('\n');
             return 1;
         }
         if ((key == 8 || key == 127) && n > 0) {
             out[--n] = '\0';
-            printf("\b \b");
         } else if (key >= 32 && key < 127 && n < cap - 1) {
             out[n++] = (char)key;
             out[n] = '\0';
-            putchar(key);
         }
+
+        char cmd_line[VI_COLS + 4];
+        size_t pos = 0;
+        cmd_line[0] = '\0';
+        append_ch(cmd_line, sizeof(cmd_line), &pos, ':');
+        append_str(cmd_line, sizeof(cmd_line), &pos, out);
+        while ((int)pos < VI_COLS - 1) {
+            append_ch(cmd_line, sizeof(cmd_line), &pos, ' ');
+        }
+
+        char move_seq[32];
+        snprintf(move_seq, sizeof(move_seq), "\x1b[%d;1H", VI_ROWS);
+        print_str(move_seq);
+        print_str(cmd_line);
     }
 }
 
@@ -270,30 +345,40 @@ static void move_word_end(void) {
     }
 }
 
-static void draw(int top, int mode) {
-    clear();
+static void draw(int top, int mode, bool force_redraw) {
+    static char prev_rows[VI_ROWS][VI_COLS + 4];
+    static bool prev_valid = false;
+    if (force_redraw) {
+        prev_valid = false;
+    }
+
+    char row_buf[VI_COLS + 4];
+
     for (int y = 0; y < VI_SCREEN_LINES; y++) {
         int at = top + y;
         if (at >= line_count) {
-            puts("~");
-            continue;
+            format_screen_row(row_buf, sizeof(row_buf), "~", -1, true);
+        } else {
+            format_screen_row(row_buf, sizeof(row_buf), text[at], at == row ? col : -1, true);
         }
-
-        int line_length = length(text[at]);
-        for (int x = 0; x <= line_length; x++) {
-            if (at == row && x == col) putchar('|');
-            if (x < line_length) putchar(text[at][x]);
-        }
-        putchar('\n');
+        write_row_if_changed(y, row_buf, prev_rows, &prev_valid);
     }
 
-    printf("\"%s\"%s  line %d of %d\n",
-           filename[0] ? filename : "[No Name]", dirty ? " [+]" : "",
-           row + 1, line_count);
-    if (mode == MODE_INSERT) puts("-- INSERT --");
-    else if (mode == MODE_REPLACE) puts("-- REPLACE --");
-    else if (mode == MODE_REPLACE_CHAR) puts("Replace character:");
-    else puts(message);
+    char info_raw[VI_COLS + 1];
+    snprintf(info_raw, sizeof(info_raw), "\"%s\"%s  line %d of %d",
+             filename[0] ? filename : "[No Name]", dirty ? " [+]" : "",
+             row + 1, line_count);
+    format_screen_row(row_buf, sizeof(row_buf), info_raw, -1, true);
+    write_row_if_changed(VI_SCREEN_LINES, row_buf, prev_rows, &prev_valid);
+
+    const char *bottom_raw = message;
+    if (mode == MODE_INSERT) bottom_raw = "-- INSERT --";
+    else if (mode == MODE_REPLACE) bottom_raw = "-- REPLACE --";
+    else if (mode == MODE_REPLACE_CHAR) bottom_raw = "Replace character:";
+    format_screen_row(row_buf, sizeof(row_buf), bottom_raw ? bottom_raw : "", -1, false);
+    write_row_if_changed(VI_SCREEN_LINES + 1, row_buf, prev_rows, &prev_valid);
+
+    prev_valid = true;
 }
 
 void _start(int argc, char **argv) {
@@ -306,11 +391,20 @@ void _start(int argc, char **argv) {
         load_file();
     }
 
+    clear();
     int mode = MODE_NORMAL;
     int pending = 0;
+    bool needs_redraw = true;
+    bool force_redraw = true;
+
     for (;;) {
         int top = row >= VI_SCREEN_LINES ? row - VI_SCREEN_LINES + 1 : 0;
-        draw(top, mode);
+        if (needs_redraw) {
+            draw(top, mode, force_redraw);
+            needs_redraw = false;
+            force_redraw = false;
+        }
+
         int key = getkey();
         if (key < 0) {
             wait(10);
@@ -321,8 +415,10 @@ void _start(int argc, char **argv) {
             if (key == 27) {
                 mode = MODE_NORMAL;
                 if (col > 0) col--;
+                needs_redraw = true;
             } else if (key == '\r' || key == '\n') {
                 split_line();
+                needs_redraw = true;
             } else if (key == 8 || key == 127) {
                 if (col > 0) {
                     int line_length = length(text[row]);
@@ -331,6 +427,7 @@ void _start(int argc, char **argv) {
                     }
                     col--;
                     dirty = 1;
+                    needs_redraw = true;
                 } else if (row > 0) {
                     int previous_length = length(text[row - 1]);
                     if (previous_length + length(text[row]) < VI_LINE_LEN) {
@@ -343,10 +440,12 @@ void _start(int argc, char **argv) {
                         col = previous_length;
                         line_count--;
                         dirty = 1;
+                        needs_redraw = true;
                     }
                 }
             } else if (key >= 32 && key < 127) {
                 insert_char((char)key, mode == MODE_REPLACE);
+                needs_redraw = true;
             }
             continue;
         }
@@ -354,6 +453,7 @@ void _start(int argc, char **argv) {
         if (mode == MODE_REPLACE_CHAR) {
             if (key == 27) {
                 mode = MODE_NORMAL;
+                needs_redraw = true;
             } else if (key >= 32 && key < 127) {
                 int line_length = length(text[row]);
                 if (col < line_length) {
@@ -361,6 +461,7 @@ void _start(int argc, char **argv) {
                     dirty = 1;
                 }
                 mode = MODE_NORMAL;
+                needs_redraw = true;
             }
             continue;
         }
@@ -370,15 +471,18 @@ void _start(int argc, char **argv) {
             pending = 0;
             if (previous == 'd' && key == 'd') {
                 delete_line();
+                needs_redraw = true;
                 continue;
             }
             if (previous == 'g' && key == 'g') {
                 row = 0;
                 col = 0;
+                needs_redraw = true;
                 continue;
             }
             if (previous == 'Z' && key == 'Z') {
                 if (!dirty || save_file(NULL)) goto done;
+                needs_redraw = true;
                 continue;
             }
         }
@@ -386,16 +490,17 @@ void _start(int argc, char **argv) {
         int line_length = length(text[row]);
         switch (key) {
             case 'h': case KEY_LEFT:
-                if (col > 0) col--;
+                if (col > 0) { col--; needs_redraw = true; }
                 break;
             case 'l': case KEY_RIGHT:
-                if (col + 1 < line_length) col++;
+                if (col + 1 < line_length) { col++; needs_redraw = true; }
                 break;
             case 'j': case KEY_DOWN:
                 if (row + 1 < line_count) {
                     row++;
                     if (col >= length(text[row]) && length(text[row]) > 0)
                         col = length(text[row]) - 1;
+                    needs_redraw = true;
                 }
                 break;
             case 'k': case KEY_UP:
@@ -403,32 +508,40 @@ void _start(int argc, char **argv) {
                     row--;
                     if (col >= length(text[row]) && length(text[row]) > 0)
                         col = length(text[row]) - 1;
+                    needs_redraw = true;
                 }
                 break;
             case '0':
                 col = 0;
+                needs_redraw = true;
                 break;
             case '^':
                 col = 0;
                 while (text[row][col] == ' ' || text[row][col] == '\t') col++;
                 if (col >= length(text[row]) && length(text[row]) > 0)
                     col = length(text[row]) - 1;
+                needs_redraw = true;
                 break;
             case '$':
                 col = line_length > 0 ? line_length - 1 : 0;
+                needs_redraw = true;
                 break;
             case 'w':
                 move_word_forward();
+                needs_redraw = true;
                 break;
             case 'b':
                 move_word_backward();
+                needs_redraw = true;
                 break;
             case 'e':
                 move_word_end();
+                needs_redraw = true;
                 break;
             case 'G':
                 row = line_count - 1;
                 col = length(text[row]) > 0 ? length(text[row]) - 1 : 0;
+                needs_redraw = true;
                 break;
             case 'g':
             case 'd':
@@ -437,23 +550,28 @@ void _start(int argc, char **argv) {
                 break;
             case 'i':
                 mode = MODE_INSERT;
+                needs_redraw = true;
                 break;
             case 'a':
                 if (col < line_length) col++;
                 mode = MODE_INSERT;
+                needs_redraw = true;
                 break;
             case 'I':
                 col = 0;
                 mode = MODE_INSERT;
+                needs_redraw = true;
                 break;
             case 'A':
                 col = line_length;
                 mode = MODE_INSERT;
+                needs_redraw = true;
                 break;
             case 'o':
                 col = line_length;
                 split_line();
                 mode = MODE_INSERT;
+                needs_redraw = true;
                 break;
             case 'O':
                 col = 0;
@@ -464,38 +582,58 @@ void _start(int argc, char **argv) {
                 line_count++;
                 dirty = 1;
                 mode = MODE_INSERT;
+                needs_redraw = true;
                 break;
             case 'x':
                 delete_char_at_cursor();
+                needs_redraw = true;
                 break;
             case 'X':
                 if (col > 0) {
                     col--;
                     delete_char_at_cursor();
+                    needs_redraw = true;
                 }
                 break;
             case 'D':
                 if (col < line_length) {
                     text[row][col] = '\0';
                     dirty = 1;
+                    needs_redraw = true;
                 }
                 break;
             case 'J':
                 join_next_line();
+                needs_redraw = true;
                 break;
             case 'r':
                 mode = MODE_REPLACE_CHAR;
+                needs_redraw = true;
                 break;
             case 'R':
                 mode = MODE_REPLACE;
+                needs_redraw = true;
                 break;
             case ':': {
                 char command[128];
-                putchar(':');
+                char cmd_prompt[VI_COLS + 4];
+                size_t p = 0;
+                cmd_prompt[0] = '\0';
+                append_ch(cmd_prompt, sizeof(cmd_prompt), &p, ':');
+                while ((int)p < VI_COLS - 1) {
+                    append_ch(cmd_prompt, sizeof(cmd_prompt), &p, ' ');
+                }
+                char move_seq[32];
+                snprintf(move_seq, sizeof(move_seq), "\x1b[%d;1H", VI_ROWS);
+                print_str(move_seq);
+                print_str(cmd_prompt);
+
                 if (read_command(command, sizeof(command)) &&
                     run_command(command)) {
                     goto done;
                 }
+                force_redraw = true;
+                needs_redraw = true;
                 break;
             }
             default:
