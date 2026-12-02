@@ -1,6 +1,7 @@
 #include <dogeio.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include <string.h>
 #include <fonts.h>
 #include <limine.h>
@@ -12,6 +13,14 @@ static char     text_grid[TERMINAL_ROWS * TERMINAL_COLS];
 static uint32_t text_color_grid[TERMINAL_ROWS * TERMINAL_COLS];
 static uint32_t bg_color_grid[TERMINAL_ROWS * TERMINAL_COLS];
 
+static char     front_char_grid[TERMINAL_ROWS * TERMINAL_COLS];
+static uint32_t front_fg_grid[TERMINAL_ROWS * TERMINAL_COLS];
+static uint32_t front_bg_grid[TERMINAL_ROWS * TERMINAL_COLS];
+static uint32_t front_term_cols = 0;
+static uint32_t front_term_rows = 0;
+static uint32_t front_bg_clear_color = 0;
+static int      front_fb_cleared = 0;
+
 static uint32_t term_cols = 80;
 static uint32_t term_rows = 25;
 static uint32_t cursor_x = 0;
@@ -22,10 +31,10 @@ static uint32_t default_text_color = COLOR_GRAY;
 static const uint8_t *current_font = vga_text;
 
 static const uint32_t ansi_colors[16] = {
-    0x00000000, 0x00AA0000, 0x0000AA00, 0x00AA5500, // 0..3: Black, Red, Green, Yellow/Brown
-    0x000000AA, 0x00AA00AA, 0x0000AAAA, 0x00AAAAAA, // 4..7: Blue, Magenta, Cyan, Light Gray
-    0x00555555, 0x00FF5555, 0x0055FF55, 0x00FFFF55, // 8..11: Dark Gray, Bright Red/Green/Yellow
-    0x005555FF, 0x00FF55FF, 0x0055FFFF, 0x00FFFFFF  // 12..15: Bright Blue/Magenta/Cyan/White
+    0x00000000, 0x00AA0000, 0x0000AA00, 0x00AA5500,
+    0x000000AA, 0x00AA00AA, 0x0000AAAA, 0x00AAAAAA,
+    0x00555555, 0x00FF5555, 0x0055FF55, 0x00FFFF55,
+    0x005555FF, 0x00FF55FF, 0x0055FFFF, 0x00FFFFFF
 };
 
 static int      ansi_state = 0;
@@ -33,6 +42,32 @@ static uint32_t ansi_params[8];
 static int      ansi_param_count = 0;
 static uint32_t ansi_cur_val = 0;
 static int      ansi_has_val = 0;
+
+#ifndef NO_FLOAT_PRINTF
+typedef union {
+    double d;
+    uint64_t u;
+} ieee754_double_t;
+#endif
+
+typedef struct {
+    void (*emit)(char c, void *ctx);
+    void *ctx;
+    size_t count;
+} fmt_out_t;
+
+typedef struct {
+    int flag_left;
+    int flag_plus;
+    int flag_space;
+    int flag_alt;
+    int flag_zero;
+    int has_width;
+    int width;
+    int has_prec;
+    int prec;
+    int len_mod;
+} fmt_spec_t;
 
 static inline uint32_t read_u32_unaligned(const uint8_t *p) {
     uint32_t v = 0;
@@ -75,7 +110,6 @@ static void get_glyph_info(char c, const uint8_t **out_glyph, uint32_t *out_rows
     uint32_t magic = read_u32_unaligned(current_font);
 
     if ((magic & 0xFFFFU) == 0x0436U) {
-        // PSF1: byte 2 = mode, byte 3 = charsize (bytes per glyph)
         uint32_t bpg = current_font[3];
         if (bpg == 0) bpg = 16;
         *out_rows = bpg;
@@ -85,7 +119,6 @@ static void get_glyph_info(char c, const uint8_t **out_glyph, uint32_t *out_rows
     }
 
     if (magic == 0x864ab572U) {
-        // PSF2: offset 8 = headersize, offset 16 = length, offset 20 = charsize, offset 24 = height, offset 28 = width
         uint32_t header_size = read_u32_unaligned(&current_font[8]);
         uint32_t num_glyphs  = read_u32_unaligned(&current_font[16]);
         uint32_t bpg         = read_u32_unaligned(&current_font[20]);
@@ -104,13 +137,12 @@ static void get_glyph_info(char c, const uint8_t **out_glyph, uint32_t *out_rows
         return;
     }
 
-    // Raw 8x16 bitmap fallback
     *out_rows = 16;
     *out_bpr = 1;
     *out_glyph = &current_font[uc * 16];
 }
 
-static void render_glyph(char c, uint32_t x, uint32_t y, uint32_t fg, uint32_t bg) {
+static void render_glyph_fb(char c, uint32_t x, uint32_t y, uint32_t fg, uint32_t bg) {
     struct limine_framebuffer *fb = get_fb();
     if (!fb || !fb->address || !current_font) return;
 
@@ -142,6 +174,52 @@ static void render_glyph(char c, uint32_t x, uint32_t y, uint32_t fg, uint32_t b
     }
 }
 
+/* Flush back-buffer cells to framebuffer only when changed */
+void term_present(void) {
+    struct limine_framebuffer *fb = get_fb();
+    if (!fb || !fb->address) return;
+
+    if (!front_fb_cleared || front_bg_clear_color != background_color ||
+        front_term_cols != term_cols || front_term_rows != term_rows) {
+        uint32_t *fb_ptr = (uint32_t *)fb->address;
+        uint64_t pitch32 = fb->pitch / sizeof(uint32_t);
+        for (uint64_t y = 0; y < fb->height; y++) {
+            for (uint64_t x = 0; x < fb->width; x++) {
+                fb_ptr[y * pitch32 + x] = background_color;
+            }
+        }
+        for (uint32_t i = 0; i < (TERMINAL_ROWS * TERMINAL_COLS); i++) {
+            front_char_grid[i] = '\0';
+            front_fg_grid[i]   = 0xFFFFFFFFU;
+            front_bg_grid[i]   = 0xFFFFFFFFU;
+        }
+        front_bg_clear_color = background_color;
+        front_term_cols = term_cols;
+        front_term_rows = term_rows;
+        front_fb_cleared = 1;
+    }
+
+    for (uint32_t y = 0; y < term_rows; y++) {
+        for (uint32_t x = 0; x < term_cols; x++) {
+            uint32_t idx = y * TERMINAL_COLS + x;
+            char ch = text_grid[idx];
+            uint32_t fg = text_color_grid[idx];
+            uint32_t bg = bg_color_grid[idx];
+
+            if (front_char_grid[idx] == ch &&
+                front_fg_grid[idx] == fg &&
+                front_bg_grid[idx] == bg) {
+                continue;
+            }
+
+            render_glyph_fb(ch, x, y, fg, bg);
+            front_char_grid[idx] = ch;
+            front_fg_grid[idx]   = fg;
+            front_bg_grid[idx]   = bg;
+        }
+    }
+}
+
 void clear(void) {
     struct limine_framebuffer *fb = get_fb();
     if (fb && fb->address) {
@@ -161,14 +239,6 @@ void clear(void) {
         if (term_rows > TERMINAL_ROWS) term_rows = TERMINAL_ROWS;
         if (term_cols == 0) term_cols = 1;
         if (term_rows == 0) term_rows = 1;
-
-        uint32_t *fb_ptr = (uint32_t *)fb->address;
-        uint64_t pitch32 = fb->pitch / sizeof(uint32_t);
-        for (uint64_t y = 0; y < fb->height; y++) {
-            for (uint64_t x = 0; x < fb->width; x++) {
-                fb_ptr[y * pitch32 + x] = background_color;
-            }
-        }
     }
 
     for (uint32_t i = 0; i < (TERMINAL_ROWS * TERMINAL_COLS); i++) {
@@ -179,11 +249,14 @@ void clear(void) {
 
     cursor_x = 0;
     cursor_y = 0;
+    front_fb_cleared = 0;
+    term_present();
 }
 
 void set_font(const uint8_t *font) {
     if (font != NULL) {
         current_font = font;
+        front_fb_cleared = 0;
     }
 }
 
@@ -204,8 +277,6 @@ void putchar_at(char c, uint32_t x, uint32_t y) {
     text_grid[idx]       = c;
     text_color_grid[idx] = text_color;
     bg_color_grid[idx]   = background_color;
-
-    render_glyph(c, x, y, text_color, background_color);
 }
 
 static void scroll(void) {
@@ -227,12 +298,7 @@ static void scroll(void) {
         bg_color_grid[idx]   = background_color;
     }
 
-    for (uint32_t row = 0; row < term_rows; row++) {
-        for (uint32_t col = 0; col < term_cols; col++) {
-            uint32_t idx = row * TERMINAL_COLS + col;
-            render_glyph(text_grid[idx], col, row, text_color_grid[idx], bg_color_grid[idx]);
-        }
-    }
+    term_present();
 }
 
 static void newline(void) {
@@ -308,6 +374,13 @@ void putchar(char c) {
                 apply_ansi_sgr();
             } else if (c == 'J' && ansi_param_count > 0 && ansi_params[0] == 2) {
                 clear();
+            } else if (c == 'H' || c == 'f') {
+                uint32_t r = (ansi_param_count >= 1 && ansi_params[0] > 0) ? (ansi_params[0] - 1) : 0;
+                uint32_t col_pos = (ansi_param_count >= 2 && ansi_params[1] > 0) ? (ansi_params[1] - 1) : 0;
+                if (r >= term_rows) r = term_rows - 1;
+                if (col_pos >= term_cols) col_pos = term_cols - 1;
+                cursor_y = r;
+                cursor_x = col_pos;
             }
             ansi_state = 0;
             return;
@@ -327,12 +400,14 @@ void putchar(char c) {
     }
     if (c == '\n') {
         newline();
+        term_present();
         return;
     }
     if (c == '\b') {
         if (cursor_x > 0) {
             cursor_x--;
             putchar_at(' ', cursor_x, cursor_y);
+            term_present();
         }
         return;
     }
@@ -358,129 +433,564 @@ void putchar(char c) {
     }
 }
 
-static void print_str_target(const char *s, void (*emit)(char)) {
-    if (!s) s = "(null)";
-    while (*s) {
-        emit(*s++);
+static inline void out_char(fmt_out_t *out, char c) {
+    out->count++;
+    if (out->emit) {
+        out->emit(c, out->ctx);
     }
 }
 
-static void print_uint_target(uint64_t val, int base, int upper, int width, char pad_char, void (*emit)(char)) {
-    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    char buf[65];
-    int i = 0;
+static void out_repeat(fmt_out_t *out, char c, int n) {
+    while (n > 0) {
+        out_char(out, c);
+        n--;
+    }
+}
 
-    if (val == 0) {
-        buf[i++] = '0';
-    } else {
-        while (val > 0 && i < 64) {
-            buf[i++] = digits[val % (uint64_t)base];
-            val /= (uint64_t)base;
+static void out_nstr(fmt_out_t *out, const char *s, size_t max_len) {
+    size_t i = 0;
+    while (i < max_len && s[i] != '\0') {
+        out_char(out, s[i]);
+        i++;
+    }
+}
+
+static size_t bounded_strlen(const char *s, size_t max_len) {
+    size_t n = 0;
+    while (n < max_len && s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+static uint64_t read_signed_arg(va_list ap, int len_mod, int *is_neg) {
+    int64_t v = 0;
+    switch (len_mod) {
+        case 1:  v = (int64_t)(signed char)va_arg(ap, int); break;
+        case 2:  v = (int64_t)(short)va_arg(ap, int); break;
+        case 3:  v = (int64_t)va_arg(ap, long); break;
+        case 4:  v = (int64_t)va_arg(ap, long long); break;
+        case 5:  v = (int64_t)va_arg(ap, intmax_t); break;
+        case 6:  v = (int64_t)va_arg(ap, int); break;
+        case 7:  v = (int64_t)va_arg(ap, ptrdiff_t); break;
+        default: v = (int64_t)va_arg(ap, int); break;
+    }
+    if (v < 0) {
+        *is_neg = 1;
+        return (uint64_t)(-(v + 1)) + 1ULL;
+    }
+    *is_neg = 0;
+    return (uint64_t)v;
+}
+
+static uint64_t read_unsigned_arg(va_list ap, int len_mod) {
+    switch (len_mod) {
+        case 1:  return (uint64_t)(unsigned char)va_arg(ap, unsigned int);
+        case 2:  return (uint64_t)(unsigned short)va_arg(ap, unsigned int);
+        case 3:  return (uint64_t)va_arg(ap, unsigned long);
+        case 4:  return (uint64_t)va_arg(ap, unsigned long long);
+        case 5:  return (uint64_t)va_arg(ap, uintmax_t);
+        case 6:  return (uint64_t)va_arg(ap, size_t);
+        case 7:  return (uint64_t)va_arg(ap, ptrdiff_t);
+        default: return (uint64_t)va_arg(ap, unsigned int);
+    }
+}
+
+static void fmt_string(fmt_out_t *out, const fmt_spec_t *spec, const char *s) {
+    if (!s) s = "(null)";
+    size_t len = spec->has_prec ? bounded_strlen(s, (size_t)spec->prec) : strlen(s);
+    int pad = (spec->has_width && spec->width > (int)len) ? (spec->width - (int)len) : 0;
+
+    if (!spec->flag_left) {
+        out_repeat(out, ' ', pad);
+    }
+    out_nstr(out, s, len);
+    if (spec->flag_left) {
+        out_repeat(out, ' ', pad);
+    }
+}
+
+static void fmt_char(fmt_out_t *out, const fmt_spec_t *spec, char c) {
+    int pad = (spec->has_width && spec->width > 1) ? (spec->width - 1) : 0;
+    if (!spec->flag_left) {
+        out_repeat(out, ' ', pad);
+    }
+    out_char(out, c);
+    if (spec->flag_left) {
+        out_repeat(out, ' ', pad);
+    }
+}
+
+static void fmt_integer(fmt_out_t *out, const fmt_spec_t *spec, uint64_t val,
+                        int base, int upper, int is_signed, int is_neg) {
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    char rev[72];
+    int n_digits = 0;
+
+    int prec_zero_val = (spec->has_prec && spec->prec == 0 && val == 0);
+    if (!prec_zero_val) {
+        if (val == 0) {
+            rev[n_digits++] = '0';
+        } else {
+            while (val > 0 && n_digits < 70) {
+                rev[n_digits++] = digits[val % (uint64_t)base];
+                val /= (uint64_t)base;
+            }
         }
     }
 
-    if (width > 64) width = 64;
-    while (i < width) {
-        buf[i++] = pad_char;
+    int prec_zeros = (spec->has_prec && spec->prec > n_digits) ? (spec->prec - n_digits) : 0;
+    int eff_digits = n_digits + prec_zeros;
+
+    char prefix[3];
+    int n_prefix = 0;
+    if (is_signed) {
+        if (is_neg) {
+            prefix[n_prefix++] = '-';
+        } else if (spec->flag_plus) {
+            prefix[n_prefix++] = '+';
+        } else if (spec->flag_space) {
+            prefix[n_prefix++] = ' ';
+        }
+    } else if (spec->flag_alt) {
+        if (base == 16 && val != 0) {
+            prefix[n_prefix++] = '0';
+            prefix[n_prefix++] = upper ? 'X' : 'x';
+        } else if (base == 8 && prec_zeros == 0 && (n_digits == 0 || rev[n_digits - 1] != '0')) {
+            prefix[n_prefix++] = '0';
+        }
     }
 
-    while (i > 0) {
-        emit(buf[--i]);
+    int total_content = eff_digits + n_prefix;
+    int pad = (spec->has_width && spec->width > total_content) ? (spec->width - total_content) : 0;
+    int zero_pad = (!spec->flag_left && !spec->has_prec && spec->flag_zero) ? pad : 0;
+    int space_pad = pad - zero_pad;
+
+    if (!spec->flag_left) {
+        out_repeat(out, ' ', space_pad);
+    }
+    for (int i = 0; i < n_prefix; i++) {
+        out_char(out, prefix[i]);
+    }
+    out_repeat(out, '0', zero_pad + prec_zeros);
+    for (int i = n_digits - 1; i >= 0; i--) {
+        out_char(out, rev[i]);
+    }
+    if (spec->flag_left) {
+        out_repeat(out, ' ', space_pad);
     }
 }
 
-static void print_int_target(int64_t val, int width, char pad_char, void (*emit)(char)) {
-    if (val < 0) {
-        emit('-');
-        if (width > 0) width--;
-        print_uint_target((uint64_t)(-(val + 1)) + 1, 10, 0, width, pad_char, emit);
+static void fmt_pointer(fmt_out_t *out, const fmt_spec_t *spec, const void *ptr) {
+    if (!ptr) {
+        fmt_spec_t s_spec = *spec;
+        s_spec.flag_zero = 0;
+        fmt_string(out, &s_spec, "(nil)");
+        return;
+    }
+
+    uintptr_t u = (uintptr_t)ptr;
+    char rev[20];
+    int n_digits = 0;
+    while (u > 0 && n_digits < 18) {
+        rev[n_digits++] = "0123456789abcdef"[u & 0xFULL];
+        u >>= 4;
+    }
+    if (n_digits == 0) rev[n_digits++] = '0';
+
+    int prec_zeros = (spec->has_prec && spec->prec > n_digits) ? (spec->prec - n_digits) : 0;
+    int eff_digits = n_digits + prec_zeros;
+    int total = eff_digits + 2;
+    int pad = (spec->has_width && spec->width > total) ? (spec->width - total) : 0;
+    int zero_pad = (!spec->flag_left && !spec->has_prec && spec->flag_zero) ? pad : 0;
+    int space_pad = pad - zero_pad;
+
+    if (!spec->flag_left) out_repeat(out, ' ', space_pad);
+    out_char(out, '0');
+    out_char(out, 'x');
+    out_repeat(out, '0', zero_pad + prec_zeros);
+    for (int i = n_digits - 1; i >= 0; i--) {
+        out_char(out, rev[i]);
+    }
+    if (spec->flag_left) out_repeat(out, ' ', space_pad);
+}
+
+#ifndef NO_FLOAT_PRINTF
+static void fmt_float_special_or_finish(fmt_out_t *out, const fmt_spec_t *spec,
+                                        int sign, const char *body, int body_len) {
+    char sign_ch = 0;
+    if (sign) sign_ch = '-';
+    else if (spec->flag_plus) sign_ch = '+';
+    else if (spec->flag_space) sign_ch = ' ';
+
+    int total = body_len + (sign_ch ? 1 : 0);
+    int pad = (spec->has_width && spec->width > total) ? (spec->width - total) : 0;
+    char pad_ch = (!spec->flag_left && spec->flag_zero) ? '0' : ' ';
+
+    if (!spec->flag_left && pad_ch == ' ') out_repeat(out, ' ', pad);
+    if (sign_ch) out_char(out, sign_ch);
+    if (!spec->flag_left && pad_ch == '0') out_repeat(out, '0', pad);
+    out_nstr(out, body, (size_t)body_len);
+    if (spec->flag_left) out_repeat(out, ' ', pad);
+}
+
+static void fmt_double(fmt_out_t *out, const fmt_spec_t *spec, double val, char conv) {
+    ieee754_double_t u;
+    u.d = val;
+    int sign = (int)((u.u >> 63) & 1ULL);
+    uint64_t exp_bits = (u.u >> 52) & 0x7FFULL;
+    uint64_t frac_bits = u.u & ((1ULL << 52) - 1ULL);
+    int upper = (conv == 'F' || conv == 'E' || conv == 'G');
+
+    if (exp_bits == 0x7FFULL) {
+        if (frac_bits != 0ULL) {
+            const char *nan_s = upper ? "NAN" : "nan";
+            fmt_spec_t no_sign = *spec;
+            no_sign.flag_plus = 0;
+            no_sign.flag_space = 0;
+            fmt_float_special_or_finish(out, &no_sign, 0, nan_s, 3);
+        } else {
+            const char *inf_s = upper ? "INF" : "inf";
+            fmt_float_special_or_finish(out, spec, sign, inf_s, 3);
+        }
+        return;
+    }
+
+    int prec = spec->has_prec ? spec->prec : 6;
+    if (prec < 0) prec = 6;
+    if (prec > 12) prec = 12;
+
+    char mode = conv;
+    if (conv == 'g' || conv == 'G') {
+        int sig = (prec == 0) ? 1 : prec;
+        double abs_v = sign ? -val : val;
+        int exp10 = 0;
+        if (abs_v > 0.0) {
+            double tmp = abs_v;
+            while (tmp >= 10.0) { tmp /= 10.0; exp10++; }
+            while (tmp < 1.0)   { tmp *= 10.0; exp10--; }
+        }
+        if (exp10 < -4 || exp10 >= sig) {
+            mode = upper ? 'E' : 'e';
+            prec = sig - 1;
+        } else {
+            mode = upper ? 'F' : 'f';
+            prec = sig - 1 - exp10;
+            if (prec < 0) prec = 0;
+        }
+    }
+
+    double mag = sign ? -val : val;
+    char buf[128];
+    int len = 0;
+
+    char sign_ch = 0;
+    if (sign) sign_ch = '-';
+    else if (spec->flag_plus) sign_ch = '+';
+    else if (spec->flag_space) sign_ch = ' ';
+
+    if (mode == 'e' || mode == 'E') {
+        int exp10 = 0;
+        if (mag > 0.0) {
+            while (mag >= 10.0) { mag /= 10.0; exp10++; }
+            while (mag < 1.0)   { mag *= 10.0; exp10--; }
+        }
+        double scale = 1.0;
+        for (int i = 0; i < prec; i++) scale *= 10.0;
+        uint64_t scaled = (uint64_t)(mag * scale + 0.5);
+        uint64_t limit = (uint64_t)scale * 10ULL;
+        if (scaled >= limit) {
+            scaled /= 10ULL;
+            exp10++;
+        }
+        uint64_t int_part = (prec > 0) ? (scaled / (uint64_t)scale) : scaled;
+        uint64_t frac_part = (prec > 0) ? (scaled % (uint64_t)scale) : 0ULL;
+
+        buf[len++] = (char)('0' + (int)(int_part % 10ULL));
+        if (prec > 0 || spec->flag_alt) {
+            buf[len++] = '.';
+        }
+        if (prec > 0) {
+            char fbuf[16];
+            for (int i = prec - 1; i >= 0; i--) {
+                fbuf[i] = (char)('0' + (int)(frac_part % 10ULL));
+                frac_part /= 10ULL;
+            }
+            for (int i = 0; i < prec; i++) buf[len++] = fbuf[i];
+        }
+        buf[len++] = upper ? 'E' : 'e';
+        int e_neg = (exp10 < 0);
+        buf[len++] = e_neg ? '-' : '+';
+        int e_abs = e_neg ? -exp10 : exp10;
+        if (e_abs >= 100) buf[len++] = (char)('0' + (e_abs / 100) % 10);
+        buf[len++] = (char)('0' + (e_abs / 10) % 10);
+        buf[len++] = (char)('0' + e_abs % 10);
     } else {
-        print_uint_target((uint64_t)val, 10, 0, width, pad_char, emit);
-    }
-}
+        double scale = 1.0;
+        for (int i = 0; i < prec; i++) scale *= 10.0;
 
-static void format_va(const char *fmt, va_list ap, void (*emit)(char)) {
+        if (mag > 1e15) {
+            uint64_t ip = (uint64_t)mag;
+            char ibuf[24];
+            int ilen = 0;
+            while (ip > 0 && ilen < 22) {
+                ibuf[ilen++] = (char)('0' + (int)(ip % 10ULL));
+                ip /= 10ULL;
+            }
+            for (int i = ilen - 1; i >= 0; i--) buf[len++] = ibuf[i];
+            if (prec > 0 || spec->flag_alt) buf[len++] = '.';
+            for (int i = 0; i < prec && len < 126; i++) buf[len++] = '0';
+        } else {
+            uint64_t scaled = (uint64_t)(mag * scale + 0.5);
+            uint64_t int_part = (prec > 0) ? (scaled / (uint64_t)scale) : scaled;
+            uint64_t frac_part = (prec > 0) ? (scaled % (uint64_t)scale) : 0ULL;
+
+            char ibuf[24];
+            int ilen = 0;
+            if (int_part == 0) {
+                ibuf[ilen++] = '0';
+            } else {
+                while (int_part > 0 && ilen < 22) {
+                    ibuf[ilen++] = (char)('0' + (int)(int_part % 10ULL));
+                    int_part /= 10ULL;
+                }
+            }
+            for (int i = ilen - 1; i >= 0; i--) buf[len++] = ibuf[i];
+
+            if (prec > 0 || spec->flag_alt) {
+                buf[len++] = '.';
+            }
+            if (prec > 0) {
+                char fbuf[16];
+                for (int i = prec - 1; i >= 0; i--) {
+                    fbuf[i] = (char)('0' + (int)(frac_part % 10ULL));
+                    frac_part /= 10ULL;
+                }
+                for (int i = 0; i < prec && len < 126; i++) buf[len++] = fbuf[i];
+            }
+        }
+    }
+
+    int total = len + (sign_ch ? 1 : 0);
+    int pad = (spec->has_width && spec->width > total) ? (spec->width - total) : 0;
+    char pad_ch = (!spec->flag_left && spec->flag_zero) ? '0' : ' ';
+
+    if (!spec->flag_left && pad_ch == ' ') out_repeat(out, ' ', pad);
+    if (sign_ch) out_char(out, sign_ch);
+    if (!spec->flag_left && pad_ch == '0') out_repeat(out, '0', pad);
+    out_nstr(out, buf, (size_t)len);
+    if (spec->flag_left) out_repeat(out, ' ', pad);
+}
+#endif
+
+static size_t format_core(fmt_out_t *out, const char *fmt, va_list ap) {
+    if (!fmt) return 0;
+
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
-            emit(*fmt);
+            out_char(out, *fmt);
             continue;
         }
 
         fmt++;
         if (!*fmt) break;
 
-        char pad_char = ' ';
-        if (*fmt == '0') {
-            pad_char = '0';
-            fmt++;
+        if (*fmt == '%') {
+            out_char(out, '%');
+            continue;
         }
 
-        int width = 0;
-        while (*fmt >= '0' && *fmt <= '9') {
-            if (width < 64) {
-                width = width * 10 + (*fmt - '0');
+        fmt_spec_t spec;
+        memset(&spec, 0, sizeof(spec));
+
+        for (;;) {
+            if (*fmt == '-')      { spec.flag_left = 1;  fmt++; }
+            else if (*fmt == '+') { spec.flag_plus = 1;  fmt++; }
+            else if (*fmt == ' ') { spec.flag_space = 1; fmt++; }
+            else if (*fmt == '#') { spec.flag_alt = 1;   fmt++; }
+            else if (*fmt == '0') { spec.flag_zero = 1;  fmt++; }
+            else break;
+        }
+
+        if (*fmt == '*') {
+            int w = va_arg(ap, int);
+            fmt++;
+            if (w < 0) {
+                spec.flag_left = 1;
+                spec.width = -w;
+            } else {
+                spec.width = w;
             }
-            fmt++;
+            spec.has_width = 1;
+        } else if (*fmt >= '0' && *fmt <= '9') {
+            spec.has_width = 1;
+            while (*fmt >= '0' && *fmt <= '9') {
+                if (spec.width < 1000000) {
+                    spec.width = spec.width * 10 + (*fmt - '0');
+                }
+                fmt++;
+            }
         }
 
-        int is_long = 0;
-        if (*fmt == 'l') {
-            is_long = 1;
+        if (*fmt == '.') {
             fmt++;
-            if (*fmt == 'l') fmt++;
+            spec.has_prec = 1;
+            if (*fmt == '*') {
+                int p = va_arg(ap, int);
+                fmt++;
+                if (p < 0) {
+                    spec.has_prec = 0;
+                    spec.prec = 0;
+                } else {
+                    spec.prec = p;
+                }
+            } else {
+                while (*fmt >= '0' && *fmt <= '9') {
+                    if (spec.prec < 1000000) {
+                        spec.prec = spec.prec * 10 + (*fmt - '0');
+                    }
+                    fmt++;
+                }
+            }
+        }
+
+        if (*fmt == 'h') {
+            fmt++;
+            if (*fmt == 'h') { spec.len_mod = 1; fmt++; }
+            else             { spec.len_mod = 2; }
+        } else if (*fmt == 'l') {
+            fmt++;
+            if (*fmt == 'l') { spec.len_mod = 4; fmt++; }
+            else             { spec.len_mod = 3; }
+        } else if (*fmt == 'j') {
+            spec.len_mod = 5; fmt++;
         } else if (*fmt == 'z') {
-            is_long = 1;
-            fmt++;
+            spec.len_mod = 6; fmt++;
+        } else if (*fmt == 't') {
+            spec.len_mod = 7; fmt++;
         }
 
-        switch (*fmt) {
-            case 'c':
-                emit((char)va_arg(ap, int));
+        if (!*fmt) break;
+
+        char conv = *fmt;
+        switch (conv) {
+            case 'c': {
+                char ch = (spec.len_mod == 3) ? (char)va_arg(ap, int) : (char)va_arg(ap, int);
+                fmt_char(out, &spec, ch);
                 break;
-            case 's':
-                print_str_target(va_arg(ap, const char *), emit);
+            }
+            case 's': {
+                const char *s = va_arg(ap, const char *);
+                fmt_string(out, &spec, s);
                 break;
+            }
             case 'd':
-            case 'i':
-                print_int_target(is_long ? va_arg(ap, int64_t) : (int64_t)va_arg(ap, int),
-                                 width, pad_char, emit);
+            case 'i': {
+                int is_neg = 0;
+                uint64_t mag = read_signed_arg(ap, spec.len_mod, &is_neg);
+                fmt_integer(out, &spec, mag, 10, 0, 1, is_neg);
                 break;
-            case 'u':
-                print_uint_target(is_long ? va_arg(ap, uint64_t) : (uint64_t)va_arg(ap, unsigned int),
-                                  10, 0, width, pad_char, emit);
+            }
+            case 'u': {
+                uint64_t u = read_unsigned_arg(ap, spec.len_mod);
+                fmt_integer(out, &spec, u, 10, 0, 0, 0);
                 break;
-            case 'x':
-                print_uint_target(is_long ? va_arg(ap, uint64_t) : (uint64_t)va_arg(ap, unsigned int),
-                                  16, 0, width, pad_char, emit);
+            }
+            case 'o': {
+                uint64_t u = read_unsigned_arg(ap, spec.len_mod);
+                fmt_integer(out, &spec, u, 8, 0, 0, 0);
                 break;
-            case 'X':
-                print_uint_target(is_long ? va_arg(ap, uint64_t) : (uint64_t)va_arg(ap, unsigned int),
-                                  16, 1, width, pad_char, emit);
+            }
+            case 'x': {
+                uint64_t u = read_unsigned_arg(ap, spec.len_mod);
+                fmt_integer(out, &spec, u, 16, 0, 0, 0);
                 break;
-            case 'p':
-                print_str_target("0x", emit);
-                print_uint_target((uintptr_t)va_arg(ap, void *), 16, 0, width, pad_char, emit);
+            }
+            case 'X': {
+                uint64_t u = read_unsigned_arg(ap, spec.len_mod);
+                fmt_integer(out, &spec, u, 16, 1, 0, 0);
                 break;
-            case '%':
-                emit('%');
+            }
+            case 'p': {
+                fmt_pointer(out, &spec, va_arg(ap, const void *));
                 break;
+            }
+            case 'n': {
+                int *np = va_arg(ap, int *);
+                if (np) *np = (int)out->count;
+                break;
+            }
+#ifndef NO_FLOAT_PRINTF
+            case 'f':
+            case 'F':
+            case 'e':
+            case 'E':
+            case 'g':
+            case 'G': {
+                double d = (spec.len_mod == 3) ? va_arg(ap, double) : va_arg(ap, double);
+                fmt_double(out, &spec, d, conv);
+                break;
+            }
+#endif
             default:
-                emit('%');
-                emit(*fmt);
+                out_char(out, '%');
+                out_char(out, conv);
                 break;
         }
     }
+
+    return out->count;
+}
+
+static void term_emit_cb(char c, void *ctx) {
+    (void)ctx;
+    putchar(c);
 }
 
 void vprintf(const char *fmt, va_list ap) {
-    format_va(fmt, ap, putchar);
+    fmt_out_t out = { .emit = term_emit_cb, .ctx = NULL, .count = 0 };
+    format_core(&out, fmt, ap);
+    term_present();
 }
 
 void printf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    format_va(fmt, ap, putchar);
+    vprintf(fmt, ap);
     va_end(ap);
+}
+
+typedef struct {
+    char *buf;
+    size_t size;
+    size_t pos;
+} str_buf_ctx_t;
+
+static void buf_emit_cb(char c, void *ctx) {
+    str_buf_ctx_t *b = (str_buf_ctx_t *)ctx;
+    if (b->buf && b->size > 0 && b->pos + 1 < b->size) {
+        b->buf[b->pos] = c;
+    }
+    b->pos++;
+}
+
+int vsnprintf(char *str, size_t size, const char *fmt, va_list ap) {
+    str_buf_ctx_t b = { .buf = str, .size = size, .pos = 0 };
+    fmt_out_t out = { .emit = buf_emit_cb, .ctx = &b, .count = 0 };
+    size_t total = format_core(&out, fmt, ap);
+    if (str && size > 0) {
+        size_t term_idx = (b.pos < size) ? b.pos : (size - 1);
+        str[term_idx] = '\0';
+    }
+    return (int)total;
+}
+
+int snprintf(char *str, size_t size, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(str, size, fmt, ap);
+    va_end(ap);
+    return n;
 }
 
 #define COM1_PORT 0x3F8
@@ -509,9 +1019,23 @@ static void serial_out(char c) {
     serial_putc(c);
 }
 
+static void serial_emit_cb(char c, void *ctx) {
+    (void)ctx;
+    serial_out(c);
+}
+
+void serial_printf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fmt_out_t out = { .emit = serial_emit_cb, .ctx = NULL, .count = 0 };
+    format_core(&out, fmt, ap);
+    va_end(ap);
+}
+
 void sprintf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    format_va(fmt, ap, serial_out);
+    fmt_out_t out = { .emit = serial_emit_cb, .ctx = NULL, .count = 0 };
+    format_core(&out, fmt, ap);
     va_end(ap);
 }
