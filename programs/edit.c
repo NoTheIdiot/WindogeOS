@@ -270,7 +270,7 @@ static void build_full_bar(char *out, size_t cap, const char *left_text, const c
         }
     }
 
-    snprintf(out, cap, "\x1b[37;100m%s\x1b[0m", line_buf);
+    snprintf(out, cap, "\x1b[97;40m%s\x1b[0m", line_buf);
 }
 
 static void render_status_bar(void) {
