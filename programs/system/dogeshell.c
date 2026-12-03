@@ -968,18 +968,49 @@ static void print_prompt(void) {
     print_str("> ");
 }
 
+static void show_power_menu(void) {
+    clear();
+    printf("=== Power Menu ===\n");
+    printf("  1. Shutdown\n");
+    printf("  2. Reboot\n");
+    printf("  0 / ESC. Cancel\n");
+    printf("Select option: ");
+
+    while (1) {
+        int ch = getkey();
+        if (ch == '1') {
+            putchar('1');
+            putchar('\n');
+            printf("Shutting down...\n");
+            shutdown();
+            return;
+        } else if (ch == '2') {
+            putchar('2');
+            putchar('\n');
+            printf("Rebooting...\n");
+            reboot();
+            return;
+        } else if (ch == '0' || ch == 27) {
+            clear();
+            return;
+        }
+    }
+}
+
 static size_t read_shell_line(char *command, size_t capacity) {
     size_t length = 0;
     while (length + 1 < capacity) {
         int key = getkey();
-        if (key == KEY_F1) {
-            putchar('\n');
+        if (key == KEY_F2) {
+            clear();
             b_help(0, NULL);
+            char nothing[2];
+            printf("Press any key to exit.");
+            fgets(nothing, 2, stdin);
             print_prompt();
             printf("%s", command);
-        } else if (key == KEY_F2) {
-            putchar('\n');
-            history_print();
+        } else if (key == KEY_F1) {
+            show_power_menu();
             print_prompt();
             printf("%s", command);
         } else if (key == '\r' || key == '\n') {
