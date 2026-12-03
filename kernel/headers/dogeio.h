@@ -318,10 +318,13 @@ void ahci_sata_init(uintptr_t ecam_base_addr);
 int ahci_exec_cmd(uint32_t port_num, uint64_t lba, uint32_t count, uint8_t write, uintptr_t buf_phys);
 
 int ata_select_drive(uint8_t drive);
+uint8_t ata_current_drive(void);
+int ata_drive_present(uint8_t drive);
+uint64_t ata_drive_sector_count(uint8_t drive);
 int ata_read_sector(uint8_t drive, uint64_t lba, uint8_t *buffer);
 int ata_write_sector(uint8_t drive, uint64_t lba, const uint8_t *buffer);
 void ata_probe_devices(void);
-uint8_t ata_current_drive(void);
+void sata_init(uintptr_t ecam_base_addr);
 
 // exfat
 int mount(mount_t *vol, uint8_t *cluster_buf);
@@ -643,5 +646,49 @@ bool net_test_tcp_https(const uint8_t gw_mac[6]);
 void net_irq_handler(void);
 void start_network(void);
 void test_networking(void);
+
+//nvme 
+int  init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
+bool nvme_read(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
+bool nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
+
+#define NVME_REG_CAP    0x0000U
+#define NVME_REG_VS     0x0008U
+#define NVME_REG_CC     0x0014U
+#define NVME_REG_CSTS   0x001CU
+#define NVME_REG_AQA    0x0024U
+#define NVME_REG_ASQ    0x0028U
+#define NVME_REG_ACQ    0x0030U
+#define NVME_REG_DBS    0x1000U
+
+#define NVME_CC_EN      (1U << 0)
+#define NVME_CC_SHN_BIT 14U
+#define NVME_CC_IOSQES  (6U << 16)
+#define NVME_CC_IOCQES  (4U << 20)
+
+#define NVME_CSTS_RDY   (1U << 0)
+#define NVME_CSTS_CFS   (1U << 1)
+
+#define NVME_ADMIN_DEL_IOSQ    0x00U
+#define NVME_ADMIN_CREATE_IOSQ 0x01U
+#define NVME_ADMIN_DEL_IOCQ    0x04U
+#define NVME_ADMIN_CREATE_IOCQ 0x05U
+#define NVME_ADMIN_IDENTIFY    0x06U
+
+#define NVME_IO_WRITE 0x01U
+#define NVME_IO_READ  0x02U
+
+#define NVME_Q_DEPTH 32U
+
+typedef enum {
+    DRIVE_NONE = 0,
+    DRIVE_SATA = 1,
+    DRIVE_NVME = 2
+} drive_type_t;
+
+int          storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
+drive_type_t storage_drive_type(void);
+int          storage_read_sector(uint64_t lba, uint8_t *buffer);
+int          storage_write_sector(uint64_t lba, const uint8_t *buffer);
 
 #endif

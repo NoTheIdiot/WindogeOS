@@ -1,6 +1,7 @@
 #include <limine.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <io.h>
 #include <fonts.h>
 #include <string.h>
@@ -9,6 +10,17 @@
 #define WINDOGE_CONFIG_PATH ".windoge"
 #define DEFAULT_SHELL_PATH "/programs/sh"
 #define MAX_SHELL_PATH 128
+
+#ifndef PCI_CONFIG_ADDR
+#define PCI_CONFIG_ADDR 0xCF8U
+#endif
+
+#ifndef PCI_CONFIG_DATA
+#define PCI_CONFIG_DATA 0xCFCU
+#endif
+
+extern int init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
+extern int storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
 
 static void enter_user_directory(void) {
     char path[sizeof("/users/") + MAX_USERNAME];
@@ -73,6 +85,114 @@ void init_cpu_gs(uint64_t kernel_stack_top) {
     );
 }
 
+static void enable_sse2(void) {
+    uint64_t cr0 = 0;
+    uint64_t cr4 = 0;
+    uint32_t mxcsr = 0x1F80U;
+
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~(1ULL << 2);
+    cr0 &= ~(1ULL << 3);
+    cr0 |=  (1ULL << 1);
+    __asm__ volatile ("mov %0, %%cr0" :: "r"(cr0) : "memory");
+
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |=  (1ULL << 9);
+    cr4 |=  (1ULL << 10);
+    __asm__ volatile ("mov %0, %%cr4" :: "r"(cr4) : "memory");
+
+    __asm__ volatile ("fninit");
+    __asm__ volatile ("ldmxcsr %0" :: "m"(mxcsr) : "memory");
+}
+
+static uint32_t pci_cfg_read32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
+    uint32_t addr = 0x80000000U
+                  | ((uint32_t)bus << 16)
+                  | ((uint32_t)slot << 11)
+                  | ((uint32_t)func << 8)
+                  | ((uint32_t)offset & 0xFCU);
+    outl(PCI_CONFIG_ADDR, addr);
+    return inl(PCI_CONFIG_DATA);
+}
+
+static void pci_cfg_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset, uint32_t val) {
+    uint32_t addr = 0x80000000U
+                  | ((uint32_t)bus << 16)
+                  | ((uint32_t)slot << 11)
+                  | ((uint32_t)func << 8)
+                  | ((uint32_t)offset & 0xFCU);
+    outl(PCI_CONFIG_ADDR, addr);
+    outl(PCI_CONFIG_DATA, val);
+}
+
+static bool pci_find_nvme_bars(uint64_t *out_bar0, uint64_t *out_bar1) {
+    if (out_bar0) *out_bar0 = 0;
+    if (out_bar1) *out_bar1 = 0;
+
+    for (uint16_t bus = 0; bus < 256U; bus++) {
+        for (uint8_t slot = 0; slot < 32U; slot++) {
+            uint32_t id = pci_cfg_read32((uint8_t)bus, slot, 0, 0x00);
+            if ((id & 0xFFFFU) == 0xFFFFU) continue;
+
+            uint32_t hdr = pci_cfg_read32((uint8_t)bus, slot, 0, 0x0C);
+            uint8_t funcs = (hdr & 0x00800000U) ? 8U : 1U;
+
+            for (uint8_t func = 0; func < funcs; func++) {
+                uint32_t fid = pci_cfg_read32((uint8_t)bus, slot, func, 0x00);
+                if ((fid & 0xFFFFU) == 0xFFFFU) continue;
+
+                uint32_t class_rev = pci_cfg_read32((uint8_t)bus, slot, func, 0x08);
+                uint8_t class_code = (class_rev >> 24) & 0xFFU;
+                uint8_t subclass   = (class_rev >> 16) & 0xFFU;
+                uint8_t prog_if    = (class_rev >> 8)  & 0xFFU;
+
+                if (class_code == 0x01U && subclass == 0x08U && prog_if == 0x02U) {
+                    uint32_t cmd = pci_cfg_read32((uint8_t)bus, slot, func, 0x04);
+                    pci_cfg_write32((uint8_t)bus, slot, func, 0x04, cmd | 0x06U);
+
+                    uint32_t bar0_raw = pci_cfg_read32((uint8_t)bus, slot, func, 0x10);
+                    uint32_t bar1_raw = pci_cfg_read32((uint8_t)bus, slot, func, 0x14);
+
+                    uint64_t bar0_addr = (uint64_t)(bar0_raw & ~0xFU);
+                    uint64_t bar1_addr = 0;
+
+                    if (((bar0_raw >> 1) & 0x3U) == 0x2U) {
+                        bar0_addr |= ((uint64_t)bar1_raw << 32);
+                    } else {
+                        bar1_addr = (uint64_t)(bar1_raw & ~0xFU);
+                    }
+
+                    if (out_bar0) *out_bar0 = bar0_addr;
+                    if (out_bar1) *out_bar1 = bar1_addr;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static void init_nvme_subsystem(uint64_t *out_bar0, uint64_t *out_bar1) {
+    uint64_t bar0 = 0;
+    uint64_t bar1 = 0;
+
+    printf("[\033[96m ... \033[0m] Init NVMe\n");
+    if (pci_find_nvme_bars(&bar0, &bar1)) {
+        printf("[NVMe] Found controller BAR0=0x%llx BAR1=0x%llx\n",
+               (unsigned long long)bar0, (unsigned long long)bar1);
+        if (init_nvme(bar0, bar1) == 0) {
+            printf("[\033[92m wow \033[0m] NVMe init done\n");
+        } else {
+            printf("[\033[91m bad \033[0m] NVMe init failed\n");
+        }
+    } else {
+        printf("[NVMe] No NVMe controller found\n");
+    }
+
+    if (out_bar0) *out_bar0 = bar0;
+    if (out_bar1) *out_bar1 = bar1;
+}
+
 static int save_default_shell_config(const char *shell_path) {
     char buf[MAX_SHELL_PATH + 16];
     const char *prefix = "shell=";
@@ -104,7 +224,6 @@ static void load_default_shell_config(char *out_shell, size_t out_size) {
         return;
     }
 
-    /* Replace with your fs read call if your API takes different arguments */
     bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
     if (bytes_read <= 0) {
         return;
@@ -339,12 +458,12 @@ static void create_account_setup(void) {
     }
 }
 
-// temporal start
 static void temp(void) {
 
 }
 
 void windoge(void) {
+    enable_sse2();
     clear();
     printf("Welcome to WindogeOS\n");
     init_serial();
@@ -356,6 +475,7 @@ void windoge(void) {
     printf("[\033[92m wow \033[0m] IDT loaded\n");
     printf("[\033[96m ... \033[0m] Init FPU\n");
     init_fpu();
+    enable_sse2();
     printf("[\033[92m wow \033[0m] FPU done\n");
     printf("[\033[96m ... \033[0m] Init VMM and PMM\n");
     init_memory();
@@ -367,18 +487,21 @@ void windoge(void) {
     }
     printf("[\033[92m wow \033[0m] APIC done\n");
     printf("[\033[96m ... \033[0m] Init CPU GS\n");
-    
+
     uint64_t current_rsp;
     __asm__ volatile ("movq %%rsp, %0" : "=r"(current_rsp));
     init_cpu_gs(current_rsp);
-    
+
     printf("[\033[92m wow \033[0m] Init CPU GS sucessful\n");
 
     printf("[\033[96m ... \033[0m] Init PCIE...\n");
     init_pcie();
     printf("[\033[92m wow \033[0m] PCIE done\n");
+    uint64_t nvme_bar0 = 0, nvme_bar1 = 0;
+    init_nvme_subsystem(&nvme_bar0, &nvme_bar1);
     printf("[\033[96m ... \033[0m] Init AHCI (and SATA)...\n");
     ata_probe_devices();
+    storage_select_drive(0, nvme_bar0, nvme_bar1);
     printf("[\033[92m wow \033[0m] AHCI and SATA done\n");
     printf("[\033[96m ... \033[0m] Init USB\n");
     init_keyboard();

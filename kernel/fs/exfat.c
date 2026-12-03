@@ -83,32 +83,51 @@ static inline uint64_t cluster_to_sectors(const mount_t *vol, uint32_t cluster) 
     return vol->heap_offset_bytes + ((uint64_t)(cluster - 2) * vol->sectors_per_cluster);
 }
 
-static inline int read_offset(mount_t* vol, uint64_t rel_sector, uint8_t* buf, size_t sector_count) {
+#ifndef BLOCK_SIZE
+#define BLOCK_SIZE 512U
+#endif
+
+static inline uint64_t mount_partition_lba(const mount_t *vol) {
+    if (!vol) {
+        return (uint64_t)PARTITION_OFFSET;
+    }
+    uint64_t part_sectors = vol->poffset_bytes / BLOCK_SIZE;
+    return part_sectors + (uint64_t)PARTITION_OFFSET;
+}
+
+static inline int read_offset(mount_t *vol, uint64_t rel_sector, uint8_t *buf, size_t sector_count) {
+    if (!buf) {
+        return -1;
+    }
+
     uint8_t *byte_buf = (uint8_t *)buf;
-    uint8_t drive = ata_current_drive();
+    uint64_t base_lba = mount_partition_lba(vol);
 
     for (size_t i = 0; i < sector_count; i++) {
-        uint64_t lba = vol->poffset_bytes + PARTITION_OFFSET + rel_sector + i;
-        if (ata_read_sector(drive, lba, byte_buf + (i * 512)) != 0) {
+        uint64_t lba = base_lba + rel_sector + (uint64_t)i;
+        if (storage_read_sector(lba, byte_buf + (i * BLOCK_SIZE)) != 0) {
             return -1;
         }
     }
     return 0;
 }
 
-static inline int write_offset(mount_t* vol, uint64_t rel_sector, uint8_t* buf, size_t sector_count) {
-    uint8_t *byte_buf = (uint8_t *)buf;
-    uint8_t drive = ata_current_drive();
+static inline int write_offset(mount_t *vol, uint64_t rel_sector, uint8_t *buf, size_t sector_count) {
+    if (!buf) {
+        return -1;
+    }
+
+    const uint8_t *byte_buf = (const uint8_t *)buf;
+    uint64_t base_lba = mount_partition_lba(vol);
 
     for (size_t i = 0; i < sector_count; i++) {
-        uint64_t lba = vol->poffset_bytes + PARTITION_OFFSET + rel_sector + i;
-        if (ata_write_sector(drive, lba, byte_buf + (i * 512)) != 0) {
+        uint64_t lba = base_lba + rel_sector + (uint64_t)i;
+        if (storage_write_sector(lba, byte_buf + (i * BLOCK_SIZE)) != 0) {
             return -1;
         }
     }
     return 0;
 }
-
 uint32_t next_cluster(mount_t *vol, uint32_t current_cluster, uint8_t *sector_buf) {
     uint64_t fat_byte_offset = (uint64_t)current_cluster * 4;
     uint64_t fat_sector      = vol->offset_bytes + (fat_byte_offset / vol->bytes_per_sector);
