@@ -176,17 +176,11 @@ static void init_nvme_subsystem(uint64_t *out_bar0, uint64_t *out_bar1) {
     uint64_t bar0 = 0;
     uint64_t bar1 = 0;
 
-    printf("[\033[96m ... \033[0m] Init NVMe\n");
     if (pci_find_nvme_bars(&bar0, &bar1)) {
-        printf("[NVMe] Found controller BAR0=0x%llx BAR1=0x%llx\n",
-               (unsigned long long)bar0, (unsigned long long)bar1);
-        if (init_nvme(bar0, bar1) == 0) {
-            printf("[\033[92m wow \033[0m] NVMe init done\n");
-        } else {
-            printf("[\033[91m bad \033[0m] NVMe init failed\n");
+        if (init_nvme(bar0, bar1) != 0) {
+            printf("[\033[91m bad \033[0m] NVMe init failed (BAR0=0x%llx BAR1=0x%llx)\n",
+                   (unsigned long long)bar0, (unsigned long long)bar1);
         }
-    } else {
-        printf("[NVMe] No NVMe controller found\n");
     }
 
     if (out_bar0) *out_bar0 = bar0;
@@ -396,7 +390,6 @@ static void login_screen(void) {
 
         if (user_login(username, password) >= 0) {
             enter_user_directory();
-            printf("\n[\033[92m wow \033[0m] Logged in as %s\n\n", user_current_name());
             return;
         }
 
@@ -450,12 +443,8 @@ static void create_account_setup(void) {
 
         if (save_default_shell_config(selected_shell) < 0) {
             printf("\n[\033[91m bad \033[0m] Warning: failed to save %s\n", WINDOGE_CONFIG_PATH);
-        } else {
-            printf("\n[\033[92m wow \033[0m] Saved default shell (%s) to %s\n",
-                   selected_shell, WINDOGE_CONFIG_PATH);
         }
 
-        printf("[\033[92m wow \033[0m] Account '%s' ready.\n\n", user_current_name());
         return;
     }
 }
@@ -466,66 +455,40 @@ static void temp(void) {
 
 void windoge(void) {
     enable_sse2();
-    clear();
-    printf("Welcome to WindogeOS\n");
+    printf("Starting WindogeOS... [v0.5]\n");
     init_serial();
-    printf("[\033[96m ... \033[0m] Init GDT and TSS\n");
     init_gdt_tss();
-    printf("[\033[92m wow \033[0m] GDT loaded\n");
-    printf("[\033[96m ... \033[0m] Init IDT\n");
     init_idt();
-    printf("[\033[92m wow \033[0m] IDT loaded\n");
-    printf("[\033[96m ... \033[0m] Init FPU\n");
     init_fpu();
     enable_sse2();
-    printf("[\033[92m wow \033[0m] FPU done\n");
-    printf("[\033[96m ... \033[0m] Init VMM and PMM\n");
     init_memory();
-    printf("[\033[92m wow \033[0m] VMM and PMM done\n");
-    printf("[\033[96m ... \033[0m] Init APIC\n");
     if (!init_apic() || !init_apic_timer(32, 1)) {
         printf("[\033[91m bad \033[0m] APIC init failed\n");
         halt();
     }
-    printf("[\033[92m wow \033[0m] APIC done\n");
-    printf("[\033[96m ... \033[0m] Init CPU GS\n");
 
     uint64_t current_rsp;
     __asm__ volatile ("movq %%rsp, %0" : "=r"(current_rsp));
     init_cpu_gs(current_rsp);
 
-    printf("[\033[92m wow \033[0m] Init CPU GS sucessful\n");
-
-    printf("[\033[96m ... \033[0m] Init PCIE...\n");
     init_pcie();
-    printf("[\033[92m wow \033[0m] PCIE done\n");
     uint64_t nvme_bar0 = 0, nvme_bar1 = 0;
     init_nvme_subsystem(&nvme_bar0, &nvme_bar1);
-    printf("[\033[96m ... \033[0m] Init AHCI (and SATA)...\n");
     ata_probe_devices();
-    storage_select_drive(0, nvme_bar0, nvme_bar1);
-    printf("[\033[92m wow \033[0m] AHCI and SATA done\n");
-    printf("[\033[96m ... \033[0m] Init USB\n");
-    init_keyboard();
-    printf("[\033[92m wow \033[0m] USB done\n");
-    printf("[\033[96m ... \033[0m] Init RTC (time)\n");
-    init_rtc_time();
-    printf("[\033[92m wow \033[0m] RTC done\n");
-    printf("[\033[96m ... \033[0m] Mounting ExFAT\n");
-    if (fs_mount()) {
-        printf("[\033[91m bad \033[0m] Mount failed\n");
+    if (storage_select_drive(0, nvme_bar0, nvme_bar1)) {
+        printf("[\033[91m bad \033[0m] Drive initialization failed, try rebooting the machine.\n");
         halt();
     }
-    printf("[\033[92m wow \033[0m] Mount done\n");
+    init_keyboard();
+    init_rtc_time();
+    if (fs_mount()) {
+        printf("[\033[91m bad \033[0m] Mount failed, hard drive may be failing, or try rebooting.\n");
+        halt();
+    }
+    init_syscalls();
+    start_network();
     load_default_font_config();
     load_default_color_config();
-    clear();
-    printf("[\033[96m ... \033[0m] Init System Calls\n");
-    init_syscalls();
-    printf("[\033[92m wow \033[0m] System Calls done\n");
-    printf("[\033[96m ... \033[0m] Init Networking (Internet)\n");
-    start_network();
-    printf("[\033[92m wow \033[0m] Networking done\n");
 
     sti();
 
@@ -547,7 +510,6 @@ void windoge(void) {
         printf("Failed to load shell: %s\n", default_shell);
         halt();
     }
-    printf("\033[96mWelcome to WindogeOS\033[0m\n");
     while (true) {
         run(default_shell, shell_size, 0, NULL);
     }

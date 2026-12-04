@@ -949,9 +949,8 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
         f"qemu-system-{architecture}",
         "-audiodev", "none,id=snd0",
     ] + machine_args + [
-        "-device", "ahci,id=ahci",
         "-drive", f"id=disk,file={img_target},format=raw,if=none",
-        "-device", "ide-hd,drive=disk,bus=ahci.0",
+        "-device", "nvme,drive=disk,serial=windoge-nvme",
         "-netdev", "user,id=net0",
         "-device", "e1000,netdev=net0",
         "-object", f"filter-dump,id=f1,netdev=net0,file={capture_path}",
@@ -1062,7 +1061,6 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
         for path in temporary_paths:
             if os.path.exists(path):
                 os.remove(path)
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(

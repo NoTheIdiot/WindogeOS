@@ -6,12 +6,28 @@
 #include <limine.h>
 #include <dogeio.h>
 
-#ifndef PAGE_SIZE
-#define PAGE_SIZE 4096U
-#endif
-
 #ifndef BLOCK_SIZE
 #define BLOCK_SIZE 512U
+#endif
+
+#ifndef NVME_CC_IOSQES_SHIFT
+#define NVME_CC_IOSQES_SHIFT 16U
+#endif
+
+#ifndef NVME_CC_IOCQES_SHIFT
+#define NVME_CC_IOCQES_SHIFT 20U
+#endif
+
+#ifndef NVME_SQE_SIZE_LOG2
+#define NVME_SQE_SIZE_LOG2 6U /* 2^6 = 64 bytes */
+#endif
+
+#ifndef NVME_CQE_SIZE_LOG2
+#define NVME_CQE_SIZE_LOG2 4U /* 2^4 = 16 bytes */
+#endif
+
+#ifndef NVME_MAX_PRPS_PER_PAGE
+#define NVME_MAX_PRPS_PER_PAGE (PAGE_SIZE / sizeof(uint64_t))
 #endif
 
 typedef struct __attribute__((packed)) {
@@ -62,6 +78,9 @@ static bool              g_nvme_ready = false;
 static nvme_queue_t      g_admin_q;
 static nvme_queue_t      g_io_q;
 
+static volatile uint64_t *g_prp_list_virt = NULL;
+static uint64_t           g_prp_list_phys = 0ULL;
+
 static inline uint32_t nvme_rd32(uint32_t off) {
     volatile uint32_t *reg = (volatile uint32_t *)(g_nvme_mmio + off);
     return *reg;
@@ -83,6 +102,18 @@ static inline void nvme_wr64(uint32_t off, uint64_t val) {
     nvme_wr32(off + 4U, (uint32_t)(val >> 32));
 }
 
+static inline void compiler_barrier(void) {
+    __asm__ volatile ("" ::: "memory");
+}
+
+static void write_sqe_volatile(volatile nvme_sqe_t *dst, const nvme_sqe_t *src) {
+    const volatile uint32_t *s = (const volatile uint32_t *)src;
+    volatile uint32_t *d = (volatile uint32_t *)dst;
+    for (size_t i = 0; i < (sizeof(nvme_sqe_t) / sizeof(uint32_t)); i++) {
+        d[i] = s[i];
+    }
+}
+
 static volatile uint32_t *nvme_db_ptr(uint16_t qid, bool is_cq) {
     uint32_t idx = (uint32_t)qid * 2U + (is_cq ? 1U : 0U);
     uint32_t off = NVME_REG_DBS + idx * g_db_stride_bytes;
@@ -102,6 +133,8 @@ static bool alloc_dma_page(void **out_virt, uint64_t *out_phys) {
 }
 
 static bool nvme_queue_init(nvme_queue_t *q, uint16_t qid, uint16_t depth) {
+    if (!q || depth < 2U) return false;
+
     void *sq_v = NULL, *cq_v = NULL;
     uint64_t sq_p = 0, cq_p = 0;
 
@@ -124,7 +157,7 @@ static bool nvme_queue_init(nvme_queue_t *q, uint16_t qid, uint16_t depth) {
 }
 
 static bool nvme_submit_sync(nvme_queue_t *q, nvme_sqe_t *cmd, uint32_t timeout_spins) {
-    if (!q || !cmd || !q->sq || !q->cq) return false;
+    if (!q || !cmd || !q->sq || !q->cq || !q->sq_db || !q->cq_db) return false;
 
     uint16_t cid = q->cid_next++;
     if (q->cid_next == 0) q->cid_next = 1U;
@@ -132,15 +165,16 @@ static bool nvme_submit_sync(nvme_queue_t *q, nvme_sqe_t *cmd, uint32_t timeout_
     cmd->cdw0 = (cmd->cdw0 & 0x0000FFFFU) | ((uint32_t)cid << 16);
 
     uint16_t tail = q->sq_tail;
-    memcpy((void *)&q->sq[tail], cmd, sizeof(nvme_sqe_t));
+    write_sqe_volatile(&q->sq[tail], cmd);
 
     tail = (uint16_t)((tail + 1U) % q->q_depth);
     q->sq_tail = tail;
 
-    __asm__ volatile ("" ::: "memory");
+    compiler_barrier();
     *q->sq_db = (uint32_t)tail;
 
     for (uint32_t i = 0; i < timeout_spins; i++) {
+        compiler_barrier();
         volatile nvme_cqe_t *cqe = &q->cq[q->cq_head];
         uint16_t raw_status = cqe->status;
         uint8_t phase = (uint8_t)(raw_status & 0x0001U);
@@ -151,6 +185,7 @@ static bool nvme_submit_sync(nvme_queue_t *q, nvme_sqe_t *cmd, uint32_t timeout_
             if (q->cq_head == 0) {
                 q->cq_phase ^= 1U;
             }
+            compiler_barrier();
             *q->cq_db = (uint32_t)q->cq_head;
             return sc == 0U;
         }
@@ -248,13 +283,23 @@ int init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1) {
 
     if (!nvme_queue_init(&g_admin_q, 0U, NVME_Q_DEPTH)) return -1;
 
+    if (!g_prp_list_virt) {
+        void *prp_v = NULL;
+        uint64_t prp_p = 0ULL;
+        if (!alloc_dma_page(&prp_v, &prp_p)) return -1;
+        g_prp_list_virt = (volatile uint64_t *)prp_v;
+        g_prp_list_phys = prp_p;
+    }
+
     uint32_t aqa = (((uint32_t)(g_admin_q.q_depth - 1U)) << 16) |
                    ((uint32_t)(g_admin_q.q_depth - 1U));
     nvme_wr32(NVME_REG_AQA, aqa);
     nvme_wr64(NVME_REG_ASQ, g_admin_q.sq_phys);
     nvme_wr64(NVME_REG_ACQ, g_admin_q.cq_phys);
 
-    uint32_t new_cc = NVME_CC_EN | NVME_CC_IOSQES | NVME_CC_IOCQES;
+    uint32_t new_cc = NVME_CC_EN |
+                      (NVME_SQE_SIZE_LOG2 << NVME_CC_IOSQES_SHIFT) |
+                      (NVME_CQE_SIZE_LOG2 << NVME_CC_IOCQES_SHIFT);
     nvme_wr32(NVME_REG_CC, new_cc);
 
     if (!nvme_wait_csts_rdy(true, 10000000U)) return -1;
@@ -264,37 +309,49 @@ int init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1) {
     if (!nvme_admin_identify_ns1(&g_ns1_blocks, &g_lba_bytes)) return -1;
 
     g_nvme_ready = true;
-    printf("[NVMe] Ready: NSID 1 blocks=%llu lba_size=%u\n",
-           (unsigned long long)g_ns1_blocks, g_lba_bytes);
     return 0;
 }
 
 static bool nvme_rw_blocks(bool is_write, uint64_t lba, uint32_t blocks, uint64_t phys_addr) {
-    if (!g_nvme_ready || blocks == 0U || phys_addr == 0ULL) return false;
-    if (g_ns1_blocks > 0ULL && (lba + blocks) > g_ns1_blocks) return false;
+    if (!g_nvme_ready || blocks == 0U || blocks > 65536U || phys_addr == 0ULL) {
+        return false;
+    }
 
+    if (g_ns1_blocks > 0ULL) {
+        if (lba >= g_ns1_blocks || (uint64_t)blocks > (g_ns1_blocks - lba)) {
+            return false;
+        }
+    }
+
+    if (g_lba_bytes == 0U || g_lba_bytes > (UINT64_MAX / (uint64_t)blocks)) {
+        return false;
+    }
     uint64_t total_bytes = (uint64_t)blocks * (uint64_t)g_lba_bytes;
+
+    /* For multi-page transfers, PRP1 must be page-aligned and PRP entries must be page-aligned */
+    if (total_bytes > PAGE_SIZE && ((phys_addr & (PAGE_SIZE - 1ULL)) != 0ULL)) {
+        return false;
+    }
+
     uint64_t prp2 = 0ULL;
 
     if (total_bytes > PAGE_SIZE) {
-        if (total_bytes <= PAGE_SIZE * 2ULL) {
+        uint64_t extra_bytes = total_bytes - PAGE_SIZE;
+        uint64_t extra_pages = (extra_bytes + PAGE_SIZE - 1ULL) / PAGE_SIZE;
+
+        if (extra_pages == 1ULL) {
             prp2 = phys_addr + PAGE_SIZE;
         } else {
-            void *prp_v = NULL;
-            uint64_t prp_p = 0ULL;
-            if (!alloc_dma_page(&prp_v, &prp_p)) return false;
+            if (!g_prp_list_virt || g_prp_list_phys == 0ULL) return false;
+            if (extra_pages > NVME_MAX_PRPS_PER_PAGE) return false;
 
-            volatile uint64_t *prp_list = (volatile uint64_t *)prp_v;
-            uint32_t entries = 0U;
             uint64_t cur_phys = phys_addr + PAGE_SIZE;
-            uint64_t rem = total_bytes - PAGE_SIZE;
-
-            while (rem > 0ULL && entries < (PAGE_SIZE / sizeof(uint64_t))) {
-                prp_list[entries++] = cur_phys;
+            for (uint64_t i = 0; i < extra_pages; i++) {
+                g_prp_list_virt[i] = cur_phys;
                 cur_phys += PAGE_SIZE;
-                rem = (rem > PAGE_SIZE) ? (rem - PAGE_SIZE) : 0ULL;
             }
-            prp2 = prp_p;
+            compiler_barrier();
+            prp2 = g_prp_list_phys;
         }
     }
 
