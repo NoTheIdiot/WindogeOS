@@ -8,5 +8,6 @@ extern const uint8_t terminus[];
 extern const uint8_t tamzen[];
 extern const uint8_t vga_text[];
 extern const uint8_t spleen[];
+extern const uint8_t linuxFont[];
 
 #endif

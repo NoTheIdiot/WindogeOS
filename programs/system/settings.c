@@ -22,6 +22,7 @@ static const setting_option_t fonts[] = {
     {"Ubuntu Mono", "ubuntu_mono"},
     {"Tamzen", "tamzen"},
     {"Spleen", "spleen"},
+    {"LinuxFont", "linuxfont"},
 };
 
 static const setting_option_t colors[] = {

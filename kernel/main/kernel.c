@@ -293,6 +293,8 @@ static void load_default_font_config(void) {
             font = spleen;
         } else if (strcmp(line, "font=vga_text") == 0) {
             font = vga_text;
+        } else if (strcmp(line, "font=linuxFont") == 0) {
+            font = linuxFont;
         }
         line = next_line;
     }
