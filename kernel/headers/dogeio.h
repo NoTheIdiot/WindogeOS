@@ -47,6 +47,12 @@
 #define COLOR_BRIGHT_YELLOW         0xF9F1A5
 #define COLOR_BRIGHT_WHITE          0xFFFFFF
 
+typedef enum {
+    DRIVE_NONE = 0,
+    DRIVE_SATA = 1,
+    DRIVE_NVME = 2
+} drive_type_t;
+
 typedef __builtin_va_list va_list;
 #define va_start(ap, last) __builtin_va_start(ap, last)
 #define va_arg(ap, type)   __builtin_va_arg(ap, type)
@@ -356,6 +362,232 @@ int fs_write_raw(char* filename, uint8_t* buffer, uint64_t size);
 int fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t size);
 
 // usb (just xhci, wait usb 4 exists?)
+#define XHCI_USBCMD               0x00u
+#define XHCI_USBSTS               0x04u
+#define XHCI_CRCR                 0x18u
+#define XHCI_DCBAAP               0x30u
+#define XHCI_CONFIG               0x38u
+#define XHCI_PORTSC_BASE          0x400u
+
+#define USBCMD_RUN                (1u << 0)
+#define USBCMD_HCRST              (1u << 1)
+#define USBCMD_INTE               (1u << 2)
+
+#define USBSTS_HCH                (1u << 0)
+#define USBSTS_EINT               (1u << 3)
+
+#define PORTSC_CCS                (1u << 0)
+#define PORTSC_PED                (1u << 1)
+#define PORTSC_PR                 (1u << 4)
+#define PORTSC_PP                 (1u << 9)
+#define PORTSC_CSC                (1u << 17)
+#define PORTSC_PRC                (1u << 21)
+
+#define TRB_NORMAL                1u
+#define TRB_SETUP_STAGE           2u
+#define TRB_DATA_STAGE            3u
+#define TRB_STATUS_STAGE          4u
+#define TRB_LINK                  6u
+#define TRB_ENABLE_SLOT           9u
+#define TRB_ADDRESS_DEV           11u
+#define TRB_CONFIG_EP             12u
+#define TRB_TRANSFER_EVT          32u
+#define TRB_CMD_COMP_EVT          33u
+
+#define RING_SIZE                 64u
+#define KEY_BUF_SIZE              128u
+
+#define USB_REQ_GET_DESCRIPTOR    0x06u
+#define USB_REQ_SET_CONFIGURATION 0x09u
+#define USB_DESC_DEVICE           0x01u
+#define USB_DESC_CONFIGURATION    0x02u
+
+#define USB_CLASS_HID             0x03u
+#define USB_SUBCLASS_BOOT         0x01u
+#define USB_PROTO_KEYBOARD        0x01u
+#define USB_PROTO_MOUSE           0x02u
+#define HID_REQ_SET_PROTOCOL      0x0Bu
+#define HID_PROTO_BOOT            0x00u
+
+#define USB_CLASS_MSC             0x08u
+#define MSC_SUBCLASS_SCSI         0x06u
+#define MSC_PROTO_BOT             0x50u
+
+#define CBW_SIGNATURE             0x43425355u
+#define CSW_SIGNATURE             0x53425355u
+#define CBW_FLAG_IN               0x80u
+#define CBW_FLAG_OUT              0x00u
+
+#define SCSI_OP_TEST_UNIT_READY   0x00u
+#define SCSI_OP_REQUEST_SENSE     0x03u
+#define SCSI_OP_INQUIRY           0x12u
+#define SCSI_OP_READ_CAP_10       0x25u
+#define SCSI_OP_READ_10           0x28u
+#define SCSI_OP_WRITE_10          0x2Au
+
+#define CTX_SLOT_DW0(route, speed, mtt, hub, entries) \
+    (((uint32_t)(route) & 0xFFFFFu) | (((uint32_t)(speed) & 0xFu) << 20) | \
+     (((uint32_t)(mtt) & 1u) << 25) | (((uint32_t)(hub) & 1u) << 26) | \
+     (((uint32_t)(entries) & 0x1Fu) << 27))
+
+#define CTX_SLOT_DW1(rh_port, num_ports) \
+    ((((uint32_t)(rh_port) & 0xFFu) << 16) | (((uint32_t)(num_ports) & 0xFFu) << 24))
+
+#define CTX_EP_DW1(err_cnt, ep_type, hid, max_burst, mps) \
+    ((((uint32_t)(err_cnt) & 0x3u) << 1) | (((uint32_t)(ep_type) & 0x7u) << 3) | \
+     (((uint32_t)(hid) & 1u) << 7) | (((uint32_t)(max_burst) & 0xFFu) << 8) | \
+     (((uint32_t)(mps) & 0xFFFFu) << 16))
+
+typedef uint64_t phys_addr_t;
+
+typedef struct __attribute__((aligned(16))) {
+    uint64_t param;
+    uint32_t status;
+    uint32_t control;
+} xhci_trb_t;
+
+typedef struct {
+    xhci_trb_t *trbs;
+    phys_addr_t phys;
+    uint32_t    enqueue;
+    uint8_t     pcs;
+} xhci_ring_t;
+
+typedef struct {
+    volatile uint8_t  *cap_base;
+    volatile uint8_t  *op_base;
+    volatile uint8_t  *rt_base;
+    volatile uint32_t *db_base;
+    uint32_t           max_slots;
+    uint32_t           max_ports;
+
+    uint64_t          *dcbaa;
+    phys_addr_t        dcbaa_phys;
+
+    xhci_ring_t        cmd_ring;
+    xhci_trb_t        *evt_ring;
+    phys_addr_t        evt_ring_phys;
+    uint32_t           evt_dequeue;
+    uint8_t            evt_ccs;
+} xhci_ctrl_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t signature;
+    uint32_t tag;
+    uint32_t data_transfer_length;
+    uint8_t  flags;
+    uint8_t  lun;
+    uint8_t  cb_length;
+    uint8_t  cb[16];
+} msc_cbw_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t signature;
+    uint32_t tag;
+    uint32_t data_residue;
+    uint8_t  status;
+} msc_csw_t;
+
+typedef enum {
+    DEV_ROLE_UNKNOWN = 0,
+    DEV_ROLE_HID_KBD,
+    DEV_ROLE_HID_MOUSE,
+    DEV_ROLE_MSC
+} usb_dev_role_t;
+
+typedef struct {
+    xhci_ctrl_t   *hc;
+    uint8_t        slot_id;
+    uint8_t        port_id;
+    usb_dev_role_t role;
+
+    uint8_t        ep_in_dci;
+    uint8_t        ep_out_dci;
+    uint16_t       ep_in_mps;
+    uint16_t       ep_out_mps;
+    uint8_t        ep_in_type;
+    uint8_t        ep_out_type;
+
+    xhci_ring_t    ep0_ring;
+    xhci_ring_t    ep_in_ring;
+    xhci_ring_t    ep_out_ring;
+
+    uint8_t       *kbd_rpt_buf;
+    phys_addr_t    kbd_rpt_phys;
+    uint8_t       *mouse_rpt_buf;
+    phys_addr_t    mouse_rpt_phys;
+
+    uint32_t       msc_tag;
+    uint32_t       block_size;
+    uint64_t       block_count;
+} usb_device_t;
+
+extern xhci_ctrl_t  g_xhci;
+extern usb_device_t g_kbd_dev;
+extern usb_device_t g_mouse_dev;
+extern usb_device_t g_msc_dev;
+extern bool         g_kbd_ready;
+extern bool         g_mouse_ready;
+extern bool         g_msc_ready;
+
+extern char         g_key_ring[KEY_BUF_SIZE];
+extern size_t       g_key_head;
+extern size_t       g_key_tail;
+extern uint8_t      g_prev_keys[6];
+extern uint8_t      g_prev_mouse_buttons;
+
+extern drive_type_t g_active_drive;
+extern uint8_t     *g_msc_bounce_buf;
+extern phys_addr_t  g_msc_bounce_phys;
+
+void *dma_alloc_pages(size_t size, phys_addr_t *out_phys);
+void dma_free_pages(void *virt, size_t size);
+
+void key_push(char c);
+bool key_pop(char *out);
+char hid_usage_to_ascii(uint8_t usage, bool shift);
+
+void ring_init(xhci_ring_t *r, xhci_trb_t *buf, phys_addr_t phys);
+void ring_enqueue(xhci_ring_t *r, uint64_t param, uint32_t status, uint32_t ctrl_no_cycle);
+void ring_doorbell(xhci_ctrl_t *hc, uint32_t slot_id, uint32_t target);
+
+bool xhci_wait_event(xhci_ctrl_t *hc, uint32_t expected_type, xhci_trb_t *out_evt);
+uint32_t xhci_port_speed(xhci_ctrl_t *hc, uint32_t port_id);
+uint16_t xhci_default_ep0_mps(uint32_t speed);
+bool xhci_init(xhci_ctrl_t *hc, volatile uint8_t *mmio_base);
+bool xhci_reset_port(xhci_ctrl_t *hc, uint32_t port_id);
+
+bool usb_control_transfer(usb_device_t *dev,
+                          uint8_t bmRequestType, uint8_t bRequest,
+                          uint16_t wValue, uint16_t wIndex, uint16_t wLength,
+                          void *data_buf, phys_addr_t data_phys);
+
+bool xhci_configure_ep_in(usb_device_t *dev, uint8_t interval_exp);
+bool xhci_configure_msc_endpoints(usb_device_t *dev);
+void hid_queue_kbd_poll(usb_device_t *dev);
+void hid_queue_mouse_poll(usb_device_t *dev);
+bool hid_init_device(usb_device_t *dev, uint8_t iface_proto);
+void hid_process_kbd_report(const uint8_t rpt[8]);
+void hid_process_mouse_report(const uint8_t rpt[4]);
+
+bool msc_bulk_transfer(usb_device_t *dev, bool dir_in,
+                       void *buf, phys_addr_t phys, uint32_t len);
+bool msc_scsi_command(usb_device_t *dev, const uint8_t *cdb, uint8_t cdb_len,
+                      bool data_in, void *data_buf, phys_addr_t data_phys, uint32_t data_len);
+bool msc_init_device(usb_device_t *dev);
+
+bool usb_enumerate_slot(xhci_ctrl_t *hc, uint8_t port_id, usb_device_t *out_dev);
+bool xhci_find_controller(uint64_t *out_bar0_phys);
+
+bool usb_msc_present(void);
+uint64_t usb_msc_sector_count(void);
+bool usb_msc_ensure_bounce(void);
+int usb_msc_read_sector(uint64_t lba, uint8_t *buffer);
+int usb_msc_write_sector(uint64_t lba, const uint8_t *buffer);
+
+int init_keyboard(void);
+char get_key(void);
+void emit_char(char c, bool mask);
 int init_keyboard(void);
 char get_key(void);
 
@@ -680,12 +912,50 @@ bool nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
 
 #define NVME_Q_DEPTH 32U
 
-typedef enum {
-    DRIVE_NONE = 0,
-    DRIVE_SATA = 1,
-    DRIVE_NVME = 2
-} drive_type_t;
+int          storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
+drive_type_t storage_drive_type(void);
+int          storage_read_sector(uint64_t lba, uint8_t *buffer);
+int          storage_write_sector(uint64_t lba, const uint8_t *buffer);
 
+#define NVME_REG_CAP           0x0000U
+#define NVME_REG_VS            0x0008U
+#define NVME_REG_CC            0x0014U
+#define NVME_REG_CSTS          0x001CU
+#define NVME_REG_AQA           0x0024U
+#define NVME_REG_ASQ           0x0028U
+#define NVME_REG_ACQ           0x0030U
+#define NVME_REG_DBS           0x1000U
+
+#define NVME_CC_EN             (1U << 0)
+#define NVME_CC_CSS_NVM        (0U << 4)
+#define NVME_CC_MPS_SHIFT      7U
+#define NVME_CC_AMS_RR         (0U << 11)
+#define NVME_CC_SHN_NONE       (0U << 14)
+#define NVME_CC_SHN_BIT        14U
+#define NVME_CC_IOSQES_SHIFT   16U
+#define NVME_CC_IOCQES_SHIFT   20U
+#define NVME_CC_IOSQES         (6U << 16)
+#define NVME_CC_IOCQES         (4U << 20)
+
+#define NVME_CSTS_RDY          (1U << 0)
+#define NVME_CSTS_CFS          (1U << 1)
+
+#define NVME_Q_DEPTH           32U
+
+#define NVME_ADMIN_DEL_IOSQ    0x00U
+#define NVME_ADMIN_CREATE_IOSQ 0x01U
+#define NVME_ADMIN_DEL_IOCQ    0x04U
+#define NVME_ADMIN_CREATE_IOCQ 0x05U
+#define NVME_ADMIN_IDENTIFY    0x06U
+
+#define NVME_IO_WRITE          0x01U
+#define NVME_IO_READ           0x02U
+
+int          init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
+bool         nvme_read(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
+bool         nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
+int          init_keyboard(void);
+char         get_key(void);
 int          storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
 drive_type_t storage_drive_type(void);
 int          storage_read_sector(uint64_t lba, uint8_t *buffer);
