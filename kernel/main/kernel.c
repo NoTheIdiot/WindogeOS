@@ -449,8 +449,67 @@ static void create_account_setup(void) {
     }
 }
 
-static void temp(void) {
+extern bool usb_msc_present(void);
+extern uint64_t usb_msc_sector_count(void);
+extern int usb_msc_read_sector(uint64_t lba, uint8_t *buffer);
+extern int usb_msc_write_sector(uint64_t lba, const uint8_t *buffer);
 
+static void temp(void) {
+    if (!usb_msc_present()) {
+        printf("[usb-msc-test] no USB MSC device detected (skipping)\n");
+        return;
+    }
+
+    uint64_t sectors = usb_msc_sector_count();
+    printf("[usb-msc-test] MSC present, sectors=%llu\n", (unsigned long long)sectors);
+    if (sectors == 0u) {
+        printf("[usb-msc-test] FAIL: sector count is 0\n");
+        return;
+    }
+
+    uint64_t test_lba = (sectors > 128u) ? 64u : (sectors - 1u);
+
+    uint8_t orig[512];
+    uint8_t pattern[512];
+    uint8_t verify[512];
+
+    if (usb_msc_read_sector(test_lba, orig) != 0) {
+        printf("[usb-msc-test] FAIL: read LBA %llu failed\n", (unsigned long long)test_lba);
+        return;
+    }
+
+    for (size_t i = 0; i < sizeof(pattern); i++) {
+        pattern[i] = (uint8_t)((i * 13u + 0x5Au) & 0xFFu);
+        verify[i] = 0u;
+    }
+
+    if (usb_msc_write_sector(test_lba, pattern) != 0) {
+        printf("[usb-msc-test] FAIL: write LBA %llu failed\n", (unsigned long long)test_lba);
+        return;
+    }
+
+    if (usb_msc_read_sector(test_lba, verify) != 0) {
+        printf("[usb-msc-test] FAIL: readback LBA %llu failed\n", (unsigned long long)test_lba);
+        (void)usb_msc_write_sector(test_lba, orig);
+        return;
+    }
+
+    bool matched = true;
+    for (size_t i = 0; i < sizeof(pattern); i++) {
+        if (verify[i] != pattern[i]) {
+            matched = false;
+            break;
+        }
+    }
+    int restore_rc = usb_msc_write_sector(test_lba, orig);
+
+    if (!matched) {
+        printf("[usb-msc-test] FAIL: readback mismatch at LBA %llu\n", (unsigned long long)test_lba);
+        return;
+    }
+
+    printf("[usb-msc-test] PASS: write/read verified at LBA %llu (restore=%d)\n",
+           (unsigned long long)test_lba, restore_rc);
 }
 
 void windoge(void) {

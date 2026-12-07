@@ -26,13 +26,19 @@ hdd_size_mib = 6
 BOOT_PARTITION_SIZE_MIB = 1
 PACKAGED_PROGRAMS = ("vi", "spreadsheet", "archive")
 
+USB_STICK_IMG = os.path.abspath(f"usb.img")
+
 qemu_config = {
     "memory": "24M",
     "machine": [],
     "cpu": [],
+    "drive": [
+        "-drive", f"file={USB_STICK_IMG},if=none,id=usbstick,format=raw"
+    ],
     "devices": [
         "-device", "qemu-xhci,id=xhci",
-        "-device", "usb-kbd,bus=xhci.0"
+        "-device", "usb-kbd,bus=xhci.0",
+        "-device", "usb-storage,bus=xhci.0,drive=usbstick"
     ],
     "firmware": []
 }
