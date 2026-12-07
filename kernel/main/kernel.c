@@ -466,7 +466,7 @@ void windoge(void) {
         printf("[\033[91m bad \033[0m] APIC init failed\n");
         halt();
     }
-
+    init_smp();
     uint64_t current_rsp;
     __asm__ volatile ("movq %%rsp, %0" : "=r"(current_rsp));
     init_cpu_gs(current_rsp);

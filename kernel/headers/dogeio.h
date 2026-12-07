@@ -961,4 +961,27 @@ drive_type_t storage_drive_type(void);
 int          storage_read_sector(uint64_t lba, uint8_t *buffer);
 int          storage_write_sector(uint64_t lba, const uint8_t *buffer);
 
+#define MAX_CPUS 256
+
+typedef struct {
+    uint32_t cpu_index;
+    uint32_t lapic_id;
+    uint8_t  is_bsp;
+    volatile uint8_t online;
+    volatile uint64_t ticks;
+    void    *stack_top;
+} cpu_local_t;
+
+typedef struct {
+    volatile uint32_t locked;
+} spinlock_t;
+
+void init_smp(void);
+uint32_t smp_cpu_count(void);
+uint32_t smp_current_cpu_index(void);
+cpu_local_t *smp_current_cpu(void);
+void smp_send_ipi(uint32_t target_lapic_id, uint8_t vector);
+void spin_lock(spinlock_t *lock);
+void spin_unlock(spinlock_t *lock);
+
 #endif
