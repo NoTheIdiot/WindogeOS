@@ -659,23 +659,49 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
         raise RuntimeError("exFAT partition has no free clusters")
 
     def add_entry(directory_cluster, entries, size_hint=0):
+        if len(entries) % 32 != 0:
+            raise ValueError("exFAT directory entries must be a multiple of 32 bytes")
+
+        slots_needed = len(entries) // 32
+        current = directory_cluster
+        prev_cluster = None
+
         while True:
-            data = bytearray(read_cluster(directory_cluster))
-            free_offset = None
-            for offset in range(0, cluster_size, 32):
+            if current < 2 or current >= 0xFFFFFFF7:
+                raise RuntimeError(f"Invalid exFAT directory cluster {current:#x}")
+
+            data = bytearray(read_cluster(current))
+            run_start = None
+            run_slots = 0
+
+            for slot_idx in range(cluster_size // 32):
+                offset = slot_idx * 32
                 if data[offset] in (0x00, 0x05):
-                    free_offset = offset
-                    break
-            if free_offset is not None:
-                data[free_offset:free_offset + len(entries)] = entries
-                write_cluster(directory_cluster, data)
-                return
-            new_cluster = find_free_cluster()
-            struct.pack_into("<I", image, fat_offset + directory_cluster * 4,
-                             new_cluster)
-            struct.pack_into("<I", image, fat_offset + new_cluster * 4,
-                             0xffffffff)
-            write_cluster(new_cluster, bytearray(cluster_size))
+                    if run_start is None:
+                        run_start = offset
+                    run_slots += 1
+                    if run_slots == slots_needed:
+                        data[run_start:run_start + len(entries)] = entries
+                        write_cluster(current, data)
+                        return
+                else:
+                    run_start = None
+                    run_slots = 0
+
+            next_cluster = struct.unpack_from("<I", image, fat_offset + current * 4)[0]
+            if next_cluster >= 0xFFFFFFF7:
+                prev_cluster = current
+                break
+            current = next_cluster
+
+        new_cluster = find_free_cluster()
+        write_cluster(new_cluster, bytearray(cluster_size))
+        struct.pack_into("<I", image, fat_offset + prev_cluster * 4, new_cluster)
+        struct.pack_into("<I", image, fat_offset + new_cluster * 4, 0xFFFFFFFF)
+
+        new_data = bytearray(read_cluster(new_cluster))
+        new_data[0:len(entries)] = entries
+        write_cluster(new_cluster, new_data)
 
     def add_directory(directory_cluster, name):
         name_utf16 = name.encode("utf-16le")
