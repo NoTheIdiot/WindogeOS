@@ -596,7 +596,7 @@ def exfat_name_hash(name):
 
 def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
                              include_cc_test, architecture):
-    run_command(["mkfs.exfat", "-L", "WINDOGEOS", partition_path],
+    run_command(["mkfs.exfat", "-n", "WINDOGEOS", partition_path],
                 env=os.environ.copy())
 
     image = bytearray(open(partition_path, "rb").read())
