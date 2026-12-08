@@ -2,6 +2,7 @@
 #include "../dogec/dogeio.h"
 #include "../dogec/stdint.h"
 #include "../dogec/string.h"
+#include "../dogec/root.h"
 
 static int test_stdio_files(void) {
     const char *path = "test.test";
@@ -164,8 +165,41 @@ static int test_doge_misc(void) {
     return 0;
 }
 
+static int test_ab_interleave(void) {
+    const char *prog_a = "/programs/A";
+    printf("[AB] Spawning '%s' via PROC_CREATE...\n", prog_a);
+
+    doge_fs_stat_t st;
+    if (root_fs(FS_STAT, prog_a, &st) != 0 || st.size == 0) {
+        printf("  FAIL: '%s' not found or empty\n", prog_a);
+        return -1;
+    }
+
+    const char *argv_a[2];
+    argv_a[0] = prog_a;
+    argv_a[1] = NULL;
+
+    uint64_t pid = root_proc(PROC_CREATE, prog_a, st.size, 1, argv_a);
+    if (pid == ERR_INVAL || pid == ERR_BAD_PTR || pid == ERR_UNKNOWN_OPCODE) {
+        printf("  FAIL: PROC_CREATE('%s') failed (0x%llx)\n",
+               prog_a, (unsigned long long)pid);
+        return -1;
+    }
+
+    for (int i = 0; i < 20; i++) {
+        putchar('B');
+        for (volatile uint64_t delay = 0; delay < 200000ULL; delay++) {
+        }
+    }
+
+    putchar('\n');
+    printf("  PASS: interleaved AB completed (child pid=%llu)\n",
+           (unsigned long long)pid);
+    return 0;
+}
+
 __attribute__((noreturn, used)) void _start(int argc, char **argv) {
-    if (argc == 2 && argv != NULL && strcmp(argv[1], "--fault") == 0) {
+    if (argc >= 2 && argv != NULL && strcmp(argv[1], "--fault") == 0) {
         puts("Triggering a user-mode invalid-opcode fault...");
         __asm__ volatile ("ud2");
         __builtin_unreachable();
@@ -177,6 +211,7 @@ __attribute__((noreturn, used)) void _start(int argc, char **argv) {
     if (test_stdio_files() != 0) failures++;
     if (test_heap_and_ipc() != 0) failures++;
     if (test_doge_misc() != 0) failures++;
+    if (test_ab_interleave() != 0) failures++;
 
     putchar('\n');
     printf("[4] Getchar test (press a key): ");

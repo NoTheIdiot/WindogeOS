@@ -1046,6 +1046,9 @@ static inline uint64_t handle_net(registers_t *regs) {
     }
 }
 
+extern int run(char* filename, size_t file_size, int argc, char** argv);
+extern int create(char* filename, size_t file_size, int argc, char** argv);
+
 static inline uint64_t handle_proc(registers_t *regs) {
     uint64_t op = regs->rdi;
 
@@ -1141,6 +1144,52 @@ static inline uint64_t handle_proc(registers_t *regs) {
             }
             syscall_exit_to_launcher();
             return 0;
+        }
+
+        case 3: {
+            char kfilename[USER_PATH_LIMIT];
+            if (!copy_str_from_user(kfilename, (const char *)regs->rsi, sizeof(kfilename))) {
+                return ERR_BAD_PTR;
+            }
+
+            size_t file_size = (size_t)regs->rdx;
+            int argc = (int)regs->r10;
+            const char *const *user_argv = (const char *const *)regs->r8;
+
+            static char kargv_storage[MAX_EXEC_ARGS][MAX_ARG_LEN];
+            static char *kargv_ptrs[MAX_EXEC_ARGS + 1];
+
+            if (argc < 0 || argc > MAX_EXEC_ARGS) {
+                return ERR_INVAL;
+            }
+
+            if (argc > 0) {
+                if (!user_argv || !is_valid_user_ptr(user_argv, (size_t)argc * sizeof(char *))) {
+                    return ERR_BAD_PTR;
+                }
+                for (int i = 0; i < argc; i++) {
+                    const char *uarg = NULL;
+                    if (!copy_from_user(&uarg, &user_argv[i], sizeof(uarg))) {
+                        return ERR_BAD_PTR;
+                    }
+                    if (!uarg) {
+                        argc = i;
+                        break;
+                    }
+                    if (!copy_str_from_user(kargv_storage[i], uarg, MAX_ARG_LEN)) {
+                        return ERR_BAD_PTR;
+                    }
+                    kargv_ptrs[i] = kargv_storage[i];
+                }
+            }
+            kargv_ptrs[argc] = NULL;
+
+            sprintf("[SYSCALL] PROC create: file=%s size=%llu argc=%d argv=%p\n",
+                    kfilename, (unsigned long long)file_size, argc, (void *)user_argv);
+
+            int pid = create(kfilename, file_size, argc,
+                             (argc > 0) ? kargv_ptrs : NULL);
+            return (pid >= 0) ? (uint64_t)pid : ERR_INVAL;
         }
 
         default: {

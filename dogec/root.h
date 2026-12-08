@@ -69,7 +69,8 @@ enum {
 
 enum {
     PROC_RUN  = 0x01,
-    PROC_EXIT = 0x02
+    PROC_CREATE = 0x02,
+    PROC_EXIT = 0x03
 };
 
 typedef struct {
@@ -578,6 +579,15 @@ static inline uint64_t root_proc(uint32_t opcode, ...) {
             int argc = va_arg(args, int);
             char** argv = va_arg(args, char**);
             ret = syscall_5(PROC, PROC_RUN, (uint64_t)filename, file_size,
+                            (uint64_t)argc, (uint64_t)argv);
+            break;
+        }
+        case PROC_CREATE: {
+            const char *filename = va_arg(args, const char *);
+            uint64_t file_size = va_arg(args, uint64_t);
+            int argc = va_arg(args, int);
+            char** argv = va_arg(args, char**);
+            ret = syscall_5(PROC, PROC_CREATE, (uint64_t)filename, file_size,
                             (uint64_t)argc, (uint64_t)argv);
             break;
         }

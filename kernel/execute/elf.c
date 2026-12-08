@@ -6,21 +6,60 @@
 
 extern void to_userland_ring3(uint64_t entry, uint64_t stack_top, int argc, uint64_t argv_user);
 
-#define ELF_SCRATCH_VBASE 0xFFFF900000000000ULL
-#define MAX_SAVED_PAGES   256
-#define MAX_ARGS          64
+extern void gdt_set_kernel_stack(uint64_t stack_top);
+extern void apic_eoi(void);
 
-#ifndef USER_STACK_PAGES
-#define USER_STACK_PAGES  8
-#endif
+extern void     irq0_timer_stub(void);
+extern uint64_t elf_read_cr3(void);
+extern void     elf_write_cr3(uint64_t phys_pml4);
+extern void     elf_invlpg(uint64_t vaddr);
+extern void     elf_cli(void);
+extern void     elf_sti(void);
+extern void     elf_hlt(void);
+extern void     elf_trigger_timer_irq(void);
 
-#ifndef USER_STACK_TOP
-#define USER_STACK_TOP    0x00007FFFFFF00000ULL
-#endif
+#define ELF_SCRATCH_VBASE    0xFFFF900000000000ULL
+#define KSTACK_SCRATCH_VBASE 0xFFFFA00000000000ULL
+#define MAX_SAVED_PAGES      256
+#define MAX_ARGS             64
+#define MAX_TASKS            64
+#define KERNEL_STACK_PAGES   4
+#define DEFAULT_QUANTUM      5
 
 #ifndef USER_ADDR_MAX
-#define USER_ADDR_MAX     0x0000800000000000ULL
+#define USER_ADDR_MAX        0x0000800000000000ULL
 #endif
+
+/* Matches gdt_t: user_data = 0x18 | 3 = 0x1B, user_code = 0x20 | 3 = 0x23 */
+#define USER_CS_SEL          0x23ULL
+#define USER_DS_SEL          0x1BULL
+#define RFLAGS_IF            0x200ULL
+
+typedef enum {
+    TASK_UNUSED = 0,
+    TASK_READY,
+    TASK_RUNNING,
+    TASK_ZOMBIE
+} task_state_t;
+
+typedef struct {
+    uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
+    uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
+    uint64_t int_no, err_code;
+    uint64_t rip, cs, rflags, rsp, ss;
+} __attribute__((packed)) trap_frame_t;
+
+typedef struct {
+    uint32_t      pid;
+    task_state_t  state;
+    uint64_t      cr3;
+    uint64_t      rsp;
+    uint64_t      kstack_base;
+    uint64_t      kstack_top;
+    uint32_t      quantum;
+    uint64_t      ticks;
+    elf_process_t proc;
+} task_t;
 
 typedef struct {
     uint64_t vaddr;
@@ -31,6 +70,11 @@ typedef struct {
 static saved_page_t g_saved_pages[MAX_SAVED_PAGES];
 static size_t g_saved_page_count = 0;
 static size_t g_current_scratch_pages = 0;
+
+static task_t g_tasks[MAX_TASKS];
+static int g_current_task = -1;
+static uint32_t g_next_pid = 1;
+static uint32_t g_kstack_slot = 0;
 
 const char *elf_error_messages[] = {
     "ELF_OK",
@@ -69,7 +113,7 @@ static size_t str_len(const char* s) {
 }
 
 static inline void flush_tlb_page(uint64_t vaddr) {
-    __asm__ volatile ("invlpg (%0)" : : "r"(vaddr) : "memory");
+    elf_invlpg(vaddr);
 }
 
 static int add_overflow_u64(uint64_t a, uint64_t b, uint64_t* out) {
@@ -515,6 +559,217 @@ status spawn(char* filename,
             out_proc->osabi);
 
     return ELF_OK;
+}
+
+static uint64_t alloc_task_kstack(uint64_t* out_base) {
+    uint64_t slot = g_kstack_slot++;
+    uint64_t base = KSTACK_SCRATCH_VBASE + (slot * KERNEL_STACK_PAGES * PAGE_SIZE);
+
+    for (size_t i = 0; i < KERNEL_STACK_PAGES; i++) {
+        uint64_t phys = alloc_page();
+        if (!phys) {
+            for (size_t j = 0; j < i; j++) {
+                uint64_t va = base + (j * PAGE_SIZE);
+                uintptr_t p = unmap_page(va);
+                flush_tlb_page(va);
+                if (p) free_page(p);
+            }
+            return 0;
+        }
+        uint64_t va = base + (i * PAGE_SIZE);
+        if (!map_page(va, phys, PAGE_PRESENT | PAGE_WRITABLE | PTE_NX)) {
+            free_page(phys);
+            return 0;
+        }
+        zero_page_4k((void*)(uintptr_t)va);
+        flush_tlb_page(va);
+    }
+
+    *out_base = base;
+    return base + (KERNEL_STACK_PAGES * PAGE_SIZE);
+}
+
+static void free_task_kstack(uint64_t base) {
+    if (!base) return;
+    for (size_t i = 0; i < KERNEL_STACK_PAGES; i++) {
+        uint64_t va = base + (i * PAGE_SIZE);
+        uintptr_t phys = unmap_page(va);
+        flush_tlb_page(va);
+        if (phys) free_page(phys);
+    }
+}
+
+static uint64_t build_user_trap_frame(uint64_t kstack_top,
+                                      uint64_t entry,
+                                      uint64_t user_sp,
+                                      int argc,
+                                      uint64_t argv_user) {
+    uint64_t sp = kstack_top & ~0xFULL;
+    sp -= sizeof(trap_frame_t);
+    trap_frame_t* tf = (trap_frame_t*)(uintptr_t)sp;
+    zero_mem(tf, sizeof(trap_frame_t));
+
+    tf->rdi    = (uint64_t)argc;
+    tf->rsi    = argv_user;
+    tf->rip    = entry;
+    tf->cs     = USER_CS_SEL;
+    tf->rflags = RFLAGS_IF;
+    tf->rsp    = user_sp & ~0xFULL;
+    tf->ss     = USER_DS_SEL;
+    return sp;
+}
+
+static void reap_zombies(void) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (i == g_current_task) continue;
+        if (g_tasks[i].state == TASK_ZOMBIE) {
+            program_unload(&g_tasks[i].proc);
+            free_task_kstack(g_tasks[i].kstack_base);
+            if (g_tasks[i].cr3 != 0 && g_tasks[i].cr3 != elf_read_cr3()) {
+                destroy_pml4((uintptr_t)g_tasks[i].cr3);
+            }
+            zero_mem(&g_tasks[i], sizeof(task_t));
+            g_tasks[i].state = TASK_UNUSED;
+        }
+    }
+}
+
+void elf_sched_init(void) {
+    zero_mem(g_tasks, sizeof(g_tasks));
+    g_tasks[0].pid = g_next_pid++;
+    g_tasks[0].state = TASK_RUNNING;
+    g_tasks[0].cr3 = elf_read_cr3();
+    g_tasks[0].quantum = DEFAULT_QUANTUM;
+    g_current_task = 0;
+}
+
+uint64_t sched_on_timer_tick(uint64_t current_rsp) {
+    if (g_current_task < 0) {
+        return current_rsp;
+    }
+
+    reap_zombies();
+
+    task_t* curr = &g_tasks[g_current_task];
+    curr->rsp = current_rsp;
+    curr->ticks++;
+
+    if (curr->state == TASK_RUNNING) {
+        if (curr->quantum > 1) {
+            curr->quantum--;
+            return current_rsp;
+        }
+        curr->state = TASK_READY;
+        curr->quantum = DEFAULT_QUANTUM;
+    }
+
+    int next_idx = -1;
+    for (int offset = 1; offset <= MAX_TASKS; offset++) {
+        int idx = (g_current_task + offset) % MAX_TASKS;
+        if (g_tasks[idx].state == TASK_READY) {
+            next_idx = idx;
+            break;
+        }
+    }
+
+    if (next_idx < 0) {
+        curr->state = TASK_RUNNING;
+        return current_rsp;
+    }
+
+    g_current_task = next_idx;
+    task_t* next = &g_tasks[next_idx];
+    next->state = TASK_RUNNING;
+    next->quantum = DEFAULT_QUANTUM;
+
+    if (next->kstack_top != 0) {
+        gdt_set_kernel_stack(next->kstack_top);
+    }
+    if (next->cr3 != 0 && next->cr3 != elf_read_cr3()) {
+        elf_write_cr3(next->cr3);
+    }
+
+    return next->rsp;
+}
+
+void sched_yield(void) {
+    elf_cli();
+    if (g_current_task >= 0) {
+        g_tasks[g_current_task].quantum = 0;
+    }
+    elf_trigger_timer_irq();
+}
+
+void sched_exit(void) {
+    elf_cli();
+    if (g_current_task >= 0) {
+        g_tasks[g_current_task].state = TASK_ZOMBIE;
+    }
+    elf_trigger_timer_irq();
+    for (;;) {
+        elf_hlt();
+    }
+}
+
+int create(char* filename, size_t file_size, int argc, char** argv) {
+    if (g_current_task < 0) {
+        elf_sched_init();
+    }
+
+    int slot = -1;
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (g_tasks[i].state == TASK_UNUSED) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        sprintf("[ELF] ERROR: task table full\n");
+        return -1;
+    }
+
+    char* default_argv[1];
+    if (argc == 0 && argv == NULL && filename != NULL) {
+        default_argv[0] = filename;
+        argc = 1;
+        argv = default_argv;
+    }
+
+    task_t* t = &g_tasks[slot];
+    zero_mem(t, sizeof(task_t));
+
+    uint64_t user_argv_ptr = 0;
+    status st = spawn(filename, file_size, argc, argv, &t->proc, &user_argv_ptr);
+    if (st != ELF_OK) {
+        return -1;
+    }
+
+    uint64_t kbase = 0;
+    uint64_t ktop = alloc_task_kstack(&kbase);
+    if (!ktop) {
+        program_unload(&t->proc);
+        return -1;
+    }
+
+    t->pid = g_next_pid++;
+    t->cr3 = elf_read_cr3();
+    t->kstack_base = kbase;
+    t->kstack_top = ktop;
+    t->quantum = DEFAULT_QUANTUM;
+    t->rsp = build_user_trap_frame(ktop,
+                                   t->proc.entry,
+                                   t->proc.stack_top & ~0xFULL,
+                                   argc,
+                                   user_argv_ptr);
+    t->state = TASK_READY;
+
+    sprintf("[ELF] Created task pid=%u (%s) entry=0x%llx rsp0=0x%llx\n",
+            t->pid,
+            filename,
+            (unsigned long long)t->proc.entry,
+            (unsigned long long)t->kstack_top);
+
+    return (int)t->pid;
 }
 
 int run(char* filename, size_t file_size, int argc, char** argv) {
