@@ -74,6 +74,18 @@ typedef struct __attribute__((packed)) {
     uint64_t   x_dsdt;
 } acpi_fadt_t;
 
+/* Intel GPU backlight PWM registers (BAR0 MMIO) */
+#define INTEL_BLC_PWM_CTL_GEN9   0xC8254u
+#define INTEL_BLC_PWM_FREQ_GEN9  0xC8250u
+#define INTEL_BLC_PWM_CTL_LEG    0x61254u
+#define INTEL_BLC_PWM_FREQ_LEG   0x61250u
+
+static uint8_t            g_brightness_pct = 100u;
+static volatile uint8_t  *g_intel_gfx_mmio = NULL;
+static uint32_t           g_blc_ctl_reg = 0u;
+static uint32_t           g_blc_freq_reg = 0u;
+static bool               g_blc_probed = false;
+
 static void *acpi_map_range(uint64_t phys, size_t len) {
     if (len == 0) {
         return NULL;
@@ -229,6 +241,97 @@ static bool parse_s5_aml(const uint8_t *aml, size_t len, uint16_t *slp_typa, uin
 static void spin_delay(volatile uint32_t cycles) {
     while (cycles--) {
         asm volatile ("nop");
+    }
+}
+
+static void probe_intel_backlight(void) {
+    if (g_blc_probed) {
+        return;
+    }
+    g_blc_probed = true;
+
+    uint32_t id = pci_read_32(0u, 2u, 0u, 0x00u);
+    if (id == 0xFFFFFFFFu) {
+        return;
+    }
+    uint16_t vendor = (uint16_t)(id & 0xFFFFu);
+    if (vendor != 0x8086u) {
+        return;
+    }
+
+    pci_enable_device(0u, 2u, 0u);
+    pci_bar_t bar0 = pci_get_bar(0u, 2u, 0u, 0u);
+    if (bar0.address == 0u || !bar0.is_mmio) {
+        return;
+    }
+
+    void *virt = map_kernel_mmio(bar0.address, 0x100000u);
+    if (!virt) {
+        return;
+    }
+    g_intel_gfx_mmio = (volatile uint8_t *)virt;
+
+    uint32_t gen9_freq = mmio_read32((uintptr_t)(g_intel_gfx_mmio + INTEL_BLC_PWM_FREQ_GEN9));
+    uint32_t gen9_ctl  = mmio_read32((uintptr_t)(g_intel_gfx_mmio + INTEL_BLC_PWM_CTL_GEN9));
+    if ((gen9_freq & 0xFFFFu) != 0u || (gen9_ctl & (1u << 31)) != 0u) {
+        g_blc_freq_reg = INTEL_BLC_PWM_FREQ_GEN9;
+        g_blc_ctl_reg  = INTEL_BLC_PWM_CTL_GEN9;
+        return;
+    }
+
+    uint32_t leg_freq = mmio_read32((uintptr_t)(g_intel_gfx_mmio + INTEL_BLC_PWM_FREQ_LEG));
+    uint32_t leg_ctl  = mmio_read32((uintptr_t)(g_intel_gfx_mmio + INTEL_BLC_PWM_CTL_LEG));
+    if ((leg_freq >> 16) != 0u || (leg_ctl & (1u << 31)) != 0u) {
+        g_blc_freq_reg = INTEL_BLC_PWM_FREQ_LEG;
+        g_blc_ctl_reg  = INTEL_BLC_PWM_CTL_LEG;
+        return;
+    }
+
+    g_intel_gfx_mmio = NULL;
+}
+
+void set_brightness(uint8_t percent) {
+    if (percent > 100u) {
+        percent = 100u;
+    }
+    g_brightness_pct = percent;
+
+    probe_intel_backlight();
+    if (g_intel_gfx_mmio && g_blc_ctl_reg != 0u && g_blc_freq_reg != 0u) {
+        uint32_t freq_reg_val = mmio_read32((uintptr_t)(g_intel_gfx_mmio + g_blc_freq_reg));
+        uint32_t max_duty = (g_blc_freq_reg == INTEL_BLC_PWM_FREQ_GEN9)
+            ? (freq_reg_val & 0xFFFFu)
+            : ((freq_reg_val >> 16) & 0xFFFFu);
+
+        if (max_duty > 0u) {
+            uint32_t duty = (max_duty * (uint32_t)percent) / 100u;
+            uint32_t ctl = mmio_read32((uintptr_t)(g_intel_gfx_mmio + g_blc_ctl_reg));
+            ctl &= ~0xFFFFu;
+            ctl |= (duty & 0xFFFFu);
+            if (percent > 0u) {
+                ctl |= (1u << 31);
+            }
+            mmio_write32((uintptr_t)(g_intel_gfx_mmio + g_blc_ctl_reg), ctl);
+        }
+    }
+}
+
+uint8_t get_brightness(void) {
+    return g_brightness_pct;
+}
+
+void brightness_up(uint8_t step) {
+    if (step == 0u) step = 10u;
+    uint16_t next = (uint16_t)g_brightness_pct + (uint16_t)step;
+    set_brightness(next > 100u ? 100u : (uint8_t)next);
+}
+
+void brightness_down(uint8_t step) {
+    if (step == 0u) step = 10u;
+    if (step >= g_brightness_pct) {
+        set_brightness(0u);
+    } else {
+        set_brightness((uint8_t)(g_brightness_pct - step));
     }
 }
 
