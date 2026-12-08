@@ -282,9 +282,5 @@ __attribute__((noreturn, used)) void _start(int argc, char **argv) {
         printf("\n=== %d TEST(S) FAILED ===\n", failures);
     }
 
-    printf("[MAIN] Calling doge_exit()...\n");
     doge_exit();
-    for (;;) {
-        __asm__ volatile ("hlt");
-    }
 }
