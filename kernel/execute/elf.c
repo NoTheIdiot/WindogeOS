@@ -8,6 +8,7 @@ extern void to_userland_ring3(uint64_t entry, uint64_t stack_top, int argc, uint
 
 extern void gdt_set_kernel_stack(uint64_t stack_top);
 extern void apic_eoi(void);
+extern void apic_record_tick(void);
 
 extern void     irq0_timer_stub(void);
 extern uint64_t elf_read_cr3(void);
@@ -129,7 +130,7 @@ static void backup_range(uint64_t start, uint64_t end) {
 
     for (uint64_t vaddr = start; vaddr < end; vaddr += PAGE_SIZE) {
         if (g_saved_page_count >= MAX_SAVED_PAGES) {
-            sprintf("[ELF] WARNING: backup page limit (%d) reached at 0x%llx\n",
+            sprintf("\033[33m[ELF WARN]\033[0m backup page limit (%d) reached at 0x%llx\n",
                     MAX_SAVED_PAGES, (unsigned long long)vaddr);
             break;
         }
@@ -139,6 +140,11 @@ static void backup_range(uint64_t start, uint64_t end) {
         if (!phys) {
             continue;
         }
+
+        sprintf("\033[33m[ELF WARN]\033[0m backing up active page va=0x%llx phys=0x%llx in CR3=0x%llx\n",
+                (unsigned long long)vaddr,
+                (unsigned long long)phys,
+                (unsigned long long)elf_read_cr3());
 
         saved_page_t* slot = &g_saved_pages[g_saved_page_count++];
         slot->vaddr = vaddr;
@@ -169,8 +175,9 @@ static void restore_backed_up_pages(void) {
             flush_tlb_page(slot->vaddr);
             copy_mem((void*)slot->vaddr, slot->data, PAGE_SIZE);
         } else {
-            sprintf("[ELF] ERROR: failed to restore backed-up page at 0x%llx\n",
-                    (unsigned long long)slot->vaddr);
+            sprintf("\033[91m[ELF ERR]\033[0m failed to restore backed-up page at 0x%llx in CR3=0x%llx\n",
+                    (unsigned long long)slot->vaddr,
+                    (unsigned long long)elf_read_cr3());
             free_page(slot->phys);
         }
     }
@@ -235,7 +242,7 @@ static int setup_user_stack_args(uint64_t stack_bottom,
         sp -= len;
         copy_mem((void*)(uintptr_t)sp, s, len);
         arg_ptrs[i] = sp;
-        sprintf("[ELF]   argv[%d] -> 0x%llx \"%s\"\n", i, (unsigned long long)sp, s);
+        sprintf("\033[34m[ELF]\033[0m   argv[%d] -> 0x%llx \"%s\"\n", i, (unsigned long long)sp, s);
     }
 
     sp &= ~0x7ULL;
@@ -318,21 +325,31 @@ status validate(const uint8_t* file_buf, size_t file_size, uint8_t* out) {
     return ELF_OK;
 }
 
-status program_load(const uint8_t* file_buf,
-                    size_t file_size,
-                    int argc,
-                    char** argv,
-                    elf_process_t* out_proc,
-                    uint64_t* out_argv_user) {
+static status program_load_internal(const uint8_t* file_buf,
+                                    size_t file_size,
+                                    int argc,
+                                    char** argv,
+                                    elf_process_t* out_proc,
+                                    uint64_t* out_argv_user,
+                                    bool fresh_pml4) {
     if (!out_proc) return ELF_INVALID_MAGIC;
     zero_mem(out_proc, sizeof(elf_process_t));
 
     status st = validate(file_buf, file_size, &out_proc->osabi);
     if (st != ELF_OK) {
+        sprintf("\033[91m[ELF ERR]\033[0m validate failed: %s\n", elf_error_messages[st]);
         return st;
     }
 
-    if (g_saved_page_count > 0) {
+    if (fresh_pml4) {
+        if (g_saved_page_count > 0) {
+            sprintf("\033[33m[ELF WARN]\033[0m discarding %llu stale backed-up pages from prior CR3 for fresh PML4\n",
+                    (unsigned long long)g_saved_page_count);
+            g_saved_page_count = 0;
+        }
+    } else if (g_saved_page_count > 0) {
+        sprintf("\033[33m[ELF WARN]\033[0m restoring %llu stale backed-up pages before load\n",
+                (unsigned long long)g_saved_page_count);
         restore_backed_up_pages();
     }
 
@@ -357,6 +374,7 @@ status program_load(const uint8_t* file_buf,
             file_end > file_size ||
             add_overflow_u64(phdr->p_vaddr, phdr->p_memsz, &mem_end) ||
             mem_end >= USER_ADDR_MAX) {
+            sprintf("\033[91m[ELF ERR]\033[0m seg[%u] bounds invalid\n", i);
             program_unload(out_proc);
             return ELF_INVALID_PROGRAM_HEADER_OFFSET;
         }
@@ -367,7 +385,7 @@ status program_load(const uint8_t* file_buf,
         if (seg_start < out_proc->min_vaddr) out_proc->min_vaddr = seg_start;
         if (seg_end   > out_proc->max_vaddr) out_proc->max_vaddr = seg_end;
 
-        sprintf("[ELF] seg[%u]: vaddr=0x%llx memsz=0x%llx mapped=[0x%llx, 0x%llx) flags=0x%x\n",
+        sprintf("\033[34m[ELF]\033[0m seg[%u]: vaddr=0x%llx memsz=0x%llx mapped=[0x%llx, 0x%llx) flags=0x%x\n",
                 i,
                 (unsigned long long)phdr->p_vaddr,
                 (unsigned long long)phdr->p_memsz,
@@ -375,19 +393,21 @@ status program_load(const uint8_t* file_buf,
                 (unsigned long long)seg_end,
                 phdr->p_flags);
 
-        backup_range(seg_start, seg_end);
+        if (!fresh_pml4) {
+            backup_range(seg_start, seg_end);
+        }
 
         for (uint64_t vaddr = seg_start; vaddr < seg_end; vaddr += PAGE_SIZE) {
             uint64_t phys = alloc_page();
             if (!phys) {
-                sprintf("[ELF] ERROR: alloc_page failed for segment at 0x%llx\n",
+                sprintf("\033[91m[ELF ERR]\033[0m alloc_page failed for segment at 0x%llx\n",
                         (unsigned long long)vaddr);
                 program_unload(out_proc);
                 return ELF_INVALID_PROGRAM_HEADER_OFFSET;
             }
 
             if (!map_page(vaddr, phys, PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER)) {
-                sprintf("[ELF] ERROR: map_page failed for segment at 0x%llx\n",
+                sprintf("\033[91m[ELF ERR]\033[0m map_page failed for segment at 0x%llx\n",
                         (unsigned long long)vaddr);
                 free_page(phys);
                 program_unload(out_proc);
@@ -410,7 +430,7 @@ status program_load(const uint8_t* file_buf,
             uintptr_t phys = unmap_page(vaddr);
             flush_tlb_page(vaddr);
             if (!phys || !map_page(vaddr, phys, final_flags)) {
-                sprintf("[ELF] ERROR: remap failed for segment at 0x%llx\n",
+                sprintf("\033[91m[ELF ERR]\033[0m remap failed for segment at 0x%llx\n",
                         (unsigned long long)vaddr);
                 if (phys) free_page(phys);
                 program_unload(out_proc);
@@ -421,19 +441,21 @@ status program_load(const uint8_t* file_buf,
     }
 
     uint64_t stack_bottom = USER_STACK_TOP - (USER_STACK_PAGES * PAGE_SIZE);
-    backup_range(stack_bottom, USER_STACK_TOP);
+    if (!fresh_pml4) {
+        backup_range(stack_bottom, USER_STACK_TOP);
+    }
 
     for (uint64_t vaddr = stack_bottom; vaddr < USER_STACK_TOP; vaddr += PAGE_SIZE) {
         uint64_t phys = alloc_page();
         if (!phys) {
-            sprintf("[ELF] ERROR: alloc_page failed for stack at 0x%llx\n",
+            sprintf("\033[91m[ELF ERR]\033[0m alloc_page failed for stack at 0x%llx\n",
                     (unsigned long long)vaddr);
             program_unload(out_proc);
             return ELF_INVALID_PROGRAM_HEADER_OFFSET;
         }
 
         if (!map_page(vaddr, phys, PAGE_USER_FLAGS | PTE_NX)) {
-            sprintf("[ELF] ERROR: map_page failed for stack at 0x%llx\n",
+            sprintf("\033[91m[ELF ERR]\033[0m map_page failed for stack at 0x%llx\n",
                     (unsigned long long)vaddr);
             free_page(phys);
             program_unload(out_proc);
@@ -449,7 +471,7 @@ status program_load(const uint8_t* file_buf,
 
     if (setup_user_stack_args(stack_bottom, USER_STACK_TOP, argc, argv,
                               &adjusted_sp, &user_argv_ptr) != 0) {
-        sprintf("[ELF] ERROR: failed to place argc/argv on user stack\n");
+        sprintf("\033[91m[ELF ERR]\033[0m failed to place argc/argv on user stack\n");
         program_unload(out_proc);
         return ELF_INVALID_PROGRAM_HEADER_OFFSET;
     }
@@ -459,7 +481,7 @@ status program_load(const uint8_t* file_buf,
         *out_argv_user = user_argv_ptr;
     }
 
-    sprintf("[ELF] Stack mapped: [0x%llx, 0x%llx) (%d pages), sp=0x%llx, argc=%d, argv=0x%llx\n",
+    sprintf("\033[32m[ELF OK]\033[0m Stack mapped: [0x%llx, 0x%llx) (%d pages), sp=0x%llx, argc=%d, argv=0x%llx\n",
             (unsigned long long)stack_bottom,
             (unsigned long long)USER_STACK_TOP,
             USER_STACK_PAGES,
@@ -468,6 +490,16 @@ status program_load(const uint8_t* file_buf,
             (unsigned long long)user_argv_ptr);
 
     return ELF_OK;
+}
+
+status program_load(const uint8_t* file_buf,
+                    size_t file_size,
+                    int argc,
+                    char** argv,
+                    elf_process_t* out_proc,
+                    uint64_t* out_argv_user) {
+    return program_load_internal(file_buf, file_size, argc, argv,
+                                 out_proc, out_argv_user, false);
 }
 
 static void free_scratch_buffer(uintptr_t vbase, size_t num_pages) {
@@ -484,12 +516,12 @@ static void free_scratch_buffer(uintptr_t vbase, size_t num_pages) {
 
 static status load_file_to_scratch(char* filename, size_t file_size, uint8_t** out_buf, size_t* out_pages) {
     if (!filename || file_size == 0) {
-        sprintf("[ELF] Invalid filename or zero file size\n");
+        sprintf("\033[91m[ELF ERR]\033[0m Invalid filename or zero file size\n");
         return ELF_INVALID_PROGRAM_HEADER_OFFSET;
     }
 
     if (!fs_exists(filename)) {
-        sprintf("[ELF] File not found: %s\n", filename);
+        sprintf("\033[91m[ELF ERR]\033[0m File not found: %s\n", filename);
         return ELF_INVALID_PROGRAM_HEADER_OFFSET;
     }
 
@@ -499,7 +531,7 @@ static status load_file_to_scratch(char* filename, size_t file_size, uint8_t** o
     for (size_t i = 0; i < num_pages; i++) {
         uint64_t phys = alloc_page();
         if (!phys) {
-            sprintf("[ELF] Out of physical pages for ELF buffer\n");
+            sprintf("\033[91m[ELF ERR]\033[0m Out of physical pages for ELF buffer\n");
             free_scratch_buffer(ELF_SCRATCH_VBASE, i);
             return ELF_INVALID_PROGRAM_HEADER_OFFSET;
         }
@@ -507,7 +539,7 @@ static status load_file_to_scratch(char* filename, size_t file_size, uint8_t** o
         uint64_t va = ELF_SCRATCH_VBASE + (i * PAGE_SIZE);
         if (!map_page(va, phys, PAGE_PRESENT | PAGE_WRITABLE)) {
             free_page(phys);
-            sprintf("[ELF] Failed to map scratch page\n");
+            sprintf("\033[91m[ELF ERR]\033[0m Failed to map scratch page\n");
             free_scratch_buffer(ELF_SCRATCH_VBASE, i);
             return ELF_INVALID_PROGRAM_HEADER_OFFSET;
         }
@@ -516,7 +548,7 @@ static status load_file_to_scratch(char* filename, size_t file_size, uint8_t** o
 
     uint8_t* file_buf = (uint8_t*)ELF_SCRATCH_VBASE;
     if (fs_read_raw(filename, file_buf, file_size) < 0) {
-        sprintf("[ELF] Failed to read file: %s\n", filename);
+        sprintf("\033[91m[ELF ERR]\033[0m Failed to read file: %s\n", filename);
         free_scratch_buffer(ELF_SCRATCH_VBASE, num_pages);
         return ELF_INVALID_PROGRAM_HEADER_OFFSET;
     }
@@ -526,12 +558,13 @@ static status load_file_to_scratch(char* filename, size_t file_size, uint8_t** o
     return ELF_OK;
 }
 
-status spawn(char* filename,
-             size_t file_size,
-             int argc,
-             char** argv,
-             elf_process_t* out_proc,
-             uint64_t* out_argv_user) {
+static status spawn_internal(char* filename,
+                             size_t file_size,
+                             int argc,
+                             char** argv,
+                             elf_process_t* out_proc,
+                             uint64_t* out_argv_user,
+                             bool fresh_pml4) {
     if (!out_proc) {
         return ELF_INVALID_MAGIC;
     }
@@ -543,15 +576,16 @@ status spawn(char* filename,
         return read_st;
     }
 
-    status st = program_load(file_buf, file_size, argc, argv, out_proc, out_argv_user);
+    status st = program_load_internal(file_buf, file_size, argc, argv,
+                                      out_proc, out_argv_user, fresh_pml4);
     free_scratch_buffer(ELF_SCRATCH_VBASE, num_pages);
 
     if (st != ELF_OK) {
-        sprintf("[ELF] Spawn failed for %s: %s\n", filename, elf_error_messages[st]);
+        sprintf("\033[91m[ELF ERR]\033[0m Spawn failed for %s: %s\n", filename, elf_error_messages[st]);
         return st;
     }
 
-    sprintf("[ELF] Spawned %s (entry=0x%llx, stack=0x%llx, argc=%d, osabi=0x%x)\n",
+    sprintf("\033[32m[ELF OK]\033[0m Spawned %s (entry=0x%llx, stack=0x%llx, argc=%d, osabi=0x%x)\n",
             filename,
             (unsigned long long)out_proc->entry,
             (unsigned long long)out_proc->stack_top,
@@ -561,6 +595,70 @@ status spawn(char* filename,
     return ELF_OK;
 }
 
+status spawn(char* filename,
+             size_t file_size,
+             int argc,
+             char** argv,
+             elf_process_t* out_proc,
+             uint64_t* out_argv_user) {
+    return spawn_internal(filename, file_size, argc, argv,
+                          out_proc, out_argv_user, false);
+}
+
+static uint64_t clone_task_pml4(void) {
+    uint64_t caller_cr3 = elf_read_cr3();
+    if (!caller_cr3) {
+        sprintf("\033[91m[SCHED ERR]\033[0m clone_task_pml4: active CR3 is 0\n");
+        return 0;
+    }
+
+    uint64_t new_pml4_phys = alloc_page();
+    if (!new_pml4_phys) {
+        sprintf("\033[91m[SCHED ERR]\033[0m clone_task_pml4: alloc_page failed for PML4\n");
+        return 0;
+    }
+
+    uint64_t tmp_new_va = ELF_SCRATCH_VBASE + ((g_current_scratch_pages + 32ULL) * PAGE_SIZE);
+    uint64_t tmp_old_va = tmp_new_va + PAGE_SIZE;
+
+    if (!map_page(tmp_new_va, new_pml4_phys, PAGE_PRESENT | PAGE_WRITABLE | PTE_NX)) {
+        sprintf("\033[91m[SCHED ERR]\033[0m clone_task_pml4: failed to map new PML4 scratch\n");
+        free_page(new_pml4_phys);
+        return 0;
+    }
+    flush_tlb_page(tmp_new_va);
+
+    if (!map_page(tmp_old_va, caller_cr3, PAGE_PRESENT | PTE_NX)) {
+        sprintf("\033[91m[SCHED ERR]\033[0m clone_task_pml4: failed to map caller PML4 scratch\n");
+        unmap_page(tmp_new_va);
+        flush_tlb_page(tmp_new_va);
+        free_page(new_pml4_phys);
+        return 0;
+    }
+    flush_tlb_page(tmp_old_va);
+
+    uint64_t* dst_pml4 = (uint64_t*)(uintptr_t)tmp_new_va;
+    const uint64_t* src_pml4 = (const uint64_t*)(uintptr_t)tmp_old_va;
+
+    /* Clear user half [0..255], preserve kernel/HHDM half [256..511] */
+    for (size_t idx = 0; idx < 256; idx++) {
+        dst_pml4[idx] = 0;
+    }
+    for (size_t idx = 256; idx < 512; idx++) {
+        dst_pml4[idx] = src_pml4[idx];
+    }
+
+    unmap_page(tmp_old_va);
+    flush_tlb_page(tmp_old_va);
+    unmap_page(tmp_new_va);
+    flush_tlb_page(tmp_new_va);
+
+    sprintf("\033[32m[SCHED OK]\033[0m cloned PML4 phys=0x%llx from caller CR3=0x%llx\n",
+            (unsigned long long)new_pml4_phys,
+            (unsigned long long)caller_cr3);
+    return new_pml4_phys;
+}
+
 static uint64_t alloc_task_kstack(uint64_t* out_base) {
     uint64_t slot = g_kstack_slot++;
     uint64_t base = KSTACK_SCRATCH_VBASE + (slot * KERNEL_STACK_PAGES * PAGE_SIZE);
@@ -568,6 +666,8 @@ static uint64_t alloc_task_kstack(uint64_t* out_base) {
     for (size_t i = 0; i < KERNEL_STACK_PAGES; i++) {
         uint64_t phys = alloc_page();
         if (!phys) {
+            sprintf("\033[91m[SCHED ERR]\033[0m alloc_page failed for kstack page %llu\n",
+                    (unsigned long long)i);
             for (size_t j = 0; j < i; j++) {
                 uint64_t va = base + (j * PAGE_SIZE);
                 uintptr_t p = unmap_page(va);
@@ -578,6 +678,8 @@ static uint64_t alloc_task_kstack(uint64_t* out_base) {
         }
         uint64_t va = base + (i * PAGE_SIZE);
         if (!map_page(va, phys, PAGE_PRESENT | PAGE_WRITABLE | PTE_NX)) {
+            sprintf("\033[91m[SCHED ERR]\033[0m map_page failed for kstack at 0x%llx\n",
+                    (unsigned long long)va);
             free_page(phys);
             return 0;
         }
@@ -620,12 +722,14 @@ static uint64_t build_user_trap_frame(uint64_t kstack_top,
 }
 
 static void reap_zombies(void) {
+    uint64_t active_cr3 = elf_read_cr3();
     for (int i = 0; i < MAX_TASKS; i++) {
         if (i == g_current_task) continue;
         if (g_tasks[i].state == TASK_ZOMBIE) {
-            program_unload(&g_tasks[i].proc);
+            sprintf("\033[34m[SCHED]\033[0m reaping zombie slot=%d pid=%u cr3=0x%llx\n",
+                    i, g_tasks[i].pid, (unsigned long long)g_tasks[i].cr3);
             free_task_kstack(g_tasks[i].kstack_base);
-            if (g_tasks[i].cr3 != 0 && g_tasks[i].cr3 != elf_read_cr3()) {
+            if (g_tasks[i].cr3 != 0 && g_tasks[i].cr3 != active_cr3) {
                 destroy_pml4((uintptr_t)g_tasks[i].cr3);
             }
             zero_mem(&g_tasks[i], sizeof(task_t));
@@ -641,10 +745,15 @@ void elf_sched_init(void) {
     g_tasks[0].cr3 = elf_read_cr3();
     g_tasks[0].quantum = DEFAULT_QUANTUM;
     g_current_task = 0;
+    sprintf("\033[32m[SCHED OK]\033[0m initialized task 0 (pid=%u, cr3=0x%llx)\n",
+            g_tasks[0].pid, (unsigned long long)g_tasks[0].cr3);
 }
 
 uint64_t sched_on_timer_tick(uint64_t current_rsp) {
+    apic_record_tick();
+
     if (g_current_task < 0) {
+        sprintf("\033[33m[SCHED WARN]\033[0m timer tick before elf_sched_init\n");
         return current_rsp;
     }
 
@@ -663,6 +772,7 @@ uint64_t sched_on_timer_tick(uint64_t current_rsp) {
         curr->quantum = DEFAULT_QUANTUM;
     }
 
+    int prev_idx = g_current_task;
     int next_idx = -1;
     for (int offset = 1; offset <= MAX_TASKS; offset++) {
         int idx = (g_current_task + offset) % MAX_TASKS;
@@ -682,6 +792,14 @@ uint64_t sched_on_timer_tick(uint64_t current_rsp) {
     next->state = TASK_RUNNING;
     next->quantum = DEFAULT_QUANTUM;
 
+    trap_frame_t* next_tf = (trap_frame_t*)(uintptr_t)next->rsp;
+    sprintf("\033[32m[SCHED]\033[0m switch slot %d (pid=%u) -> slot %d (pid=%u) rip=0x%llx rsp=0x%llx cr3=0x%llx\n",
+            prev_idx, g_tasks[prev_idx].pid,
+            next_idx, next->pid,
+            (unsigned long long)next_tf->rip,
+            (unsigned long long)next->rsp,
+            (unsigned long long)next->cr3);
+
     if (next->kstack_top != 0) {
         gdt_set_kernel_stack(next->kstack_top);
     }
@@ -693,6 +811,7 @@ uint64_t sched_on_timer_tick(uint64_t current_rsp) {
 }
 
 void sched_yield(void) {
+    sprintf("\033[34m[SCHED]\033[0m yield from slot=%d\n", g_current_task);
     elf_cli();
     if (g_current_task >= 0) {
         g_tasks[g_current_task].quantum = 0;
@@ -701,6 +820,10 @@ void sched_yield(void) {
 }
 
 void sched_exit(void) {
+    if (g_current_task >= 0) {
+        sprintf("\033[33m[SCHED]\033[0m task slot=%d pid=%u entering TASK_ZOMBIE\n",
+                g_current_task, g_tasks[g_current_task].pid);
+    }
     elf_cli();
     if (g_current_task >= 0) {
         g_tasks[g_current_task].state = TASK_ZOMBIE;
@@ -713,6 +836,7 @@ void sched_exit(void) {
 
 int create(char* filename, size_t file_size, int argc, char** argv) {
     if (g_current_task < 0) {
+        sprintf("\033[33m[SCHED WARN]\033[0m create() called before elf_sched_init(); initializing now\n");
         elf_sched_init();
     }
 
@@ -724,7 +848,7 @@ int create(char* filename, size_t file_size, int argc, char** argv) {
         }
     }
     if (slot < 0) {
-        sprintf("[ELF] ERROR: task table full\n");
+        sprintf("\033[91m[SCHED ERR]\033[0m task table full\n");
         return -1;
     }
 
@@ -738,21 +862,41 @@ int create(char* filename, size_t file_size, int argc, char** argv) {
     task_t* t = &g_tasks[slot];
     zero_mem(t, sizeof(task_t));
 
+    uint64_t caller_cr3 = elf_read_cr3();
+    uint64_t new_cr3 = clone_task_pml4();
+    if (!new_cr3) {
+        sprintf("\033[91m[SCHED ERR]\033[0m failed to allocate isolated PML4 for '%s'\n",
+                filename ? filename : "<null>");
+        return -1;
+    }
+
+    /* Load segments and stack into new_cr3 without disturbing caller_cr3 */
+    elf_write_cr3(new_cr3);
+
     uint64_t user_argv_ptr = 0;
-    status st = spawn(filename, file_size, argc, argv, &t->proc, &user_argv_ptr);
+    status st = spawn_internal(filename, file_size, argc, argv,
+                               &t->proc, &user_argv_ptr, true);
+
+    elf_write_cr3(caller_cr3);
+
     if (st != ELF_OK) {
+        sprintf("\033[91m[SCHED ERR]\033[0m spawn failed in create() for '%s': %s\n",
+                filename ? filename : "<null>", elf_error_messages[st]);
+        destroy_pml4((uintptr_t)new_cr3);
         return -1;
     }
 
     uint64_t kbase = 0;
     uint64_t ktop = alloc_task_kstack(&kbase);
     if (!ktop) {
-        program_unload(&t->proc);
+        sprintf("\033[91m[SCHED ERR]\033[0m alloc_task_kstack failed in create() for '%s'\n",
+                filename ? filename : "<null>");
+        destroy_pml4((uintptr_t)new_cr3);
         return -1;
     }
 
     t->pid = g_next_pid++;
-    t->cr3 = elf_read_cr3();
+    t->cr3 = new_cr3;
     t->kstack_base = kbase;
     t->kstack_top = ktop;
     t->quantum = DEFAULT_QUANTUM;
@@ -763,10 +907,13 @@ int create(char* filename, size_t file_size, int argc, char** argv) {
                                    user_argv_ptr);
     t->state = TASK_READY;
 
-    sprintf("[ELF] Created task pid=%u (%s) entry=0x%llx rsp0=0x%llx\n",
+    sprintf("\033[32m[SCHED OK]\033[0m Created task slot=%d pid=%u (%s) cr3=0x%llx entry=0x%llx user_sp=0x%llx rsp0=0x%llx\n",
+            slot,
             t->pid,
             filename,
+            (unsigned long long)t->cr3,
             (unsigned long long)t->proc.entry,
+            (unsigned long long)(t->proc.stack_top & ~0xFULL),
             (unsigned long long)t->kstack_top);
 
     return (int)t->pid;
@@ -788,7 +935,7 @@ int run(char* filename, size_t file_size, int argc, char** argv) {
         return -1;
     }
 
-    sprintf("[ELF] Running %s (entry=0x%llx, stack=0x%llx, argc=%d, argv=0x%llx, osabi=0x%x)\n",
+    sprintf("\033[34m[ELF]\033[0m Running %s (entry=0x%llx, stack=0x%llx, argc=%d, argv=0x%llx, osabi=0x%x)\n",
             filename,
             (unsigned long long)proc.entry,
             (unsigned long long)proc.stack_top,
@@ -799,6 +946,6 @@ int run(char* filename, size_t file_size, int argc, char** argv) {
     to_userland_ring3(proc.entry, proc.stack_top & ~0xFULL, argc, user_argv_ptr);
 
     program_unload(&proc);
-    sprintf("[ELF] Process %s exited and unloaded\n", filename);
+    sprintf("\033[32m[ELF OK]\033[0m Process %s exited and unloaded\n", filename);
     return 0;
 }

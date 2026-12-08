@@ -13,7 +13,6 @@ __attribute__((noreturn, used)) void _start(int argc, char **argv) {
         }
     }
 
-    root_proc(PROC_EXIT);
     doge_exit();
     for (;;) {
         __asm__ volatile ("hlt");

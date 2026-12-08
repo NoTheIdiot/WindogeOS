@@ -52,6 +52,7 @@ extern volatile struct limine_memmap_request memmap_request;
 #define PIT_FREQUENCY               1193182U
 
 static uintptr_t lapic_base = 0;
+static uint32_t g_timer_period_ms = 1;
 volatile uint64_t ticks = 0;
 
 void cpu_set_apic_base(uintptr_t apic) {
@@ -187,26 +188,33 @@ bool init_apic_timer(uint8_t vector, uint32_t ms) {
         return false;
     }
 
+    g_timer_period_ms = ms;
     write_reg(APIC_REG_TIMER_DIV, 0x3);
     write_reg(APIC_REG_LVT_TIMER, (uint32_t)vector | APIC_TIMER_PERIODIC);
     write_reg(APIC_REG_TIMER_INITCNT, ticks_per_ms * ms);
     return true;
 }
 
+void apic_record_tick(void) {
+    ticks += g_timer_period_ms;
+}
+
 void apic_tick(void) {
-    ticks++;
+    apic_record_tick();
     apic_eoi();
 }
 
 void sleep_ms(uint64_t ms) {
-    if (lapic_base == 0) {
+    if (lapic_base == 0 || ms == 0) {
         return;
     }
 
     __asm__ volatile ("sti");
 
+    uint64_t period = (g_timer_period_ms == 0) ? 1ULL : (uint64_t)g_timer_period_ms;
+    uint64_t wait_ms = ((ms + period - 1ULL) / period) * period;
     uint64_t start = ticks;
-    while ((ticks - start) < ms) {
+    while ((ticks - start) < wait_ms) {
         __asm__ volatile ("hlt");
     }
 }

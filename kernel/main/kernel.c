@@ -511,7 +511,7 @@ static void temp(void) {
     printf("[usb-msc-test] PASS: write/read verified at LBA %llu (restore=%d)\n",
            (unsigned long long)test_lba, restore_rc);
 }
-
+extern void elf_sched_init(void);
 void windoge(void) {
     enable_sse2();
     printf("Starting WindogeOS... [v0.5]\n");
@@ -545,6 +545,8 @@ void windoge(void) {
         halt();
     }
     init_syscalls();
+    elf_sched_init();
+    
     start_network();
     load_default_font_config();
     load_default_color_config();

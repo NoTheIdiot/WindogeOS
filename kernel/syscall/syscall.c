@@ -1134,7 +1134,7 @@ static inline uint64_t handle_proc(registers_t *regs) {
             return run_result == 0 ? 0 : ERR_INVAL;
         }
 
-        case 2: {
+        case 3: {
             sprintf("[SYSCALL] PROC exit\n");
             cleanup_pages();
             reset_syscall_run_state();
@@ -1146,7 +1146,7 @@ static inline uint64_t handle_proc(registers_t *regs) {
             return 0;
         }
 
-        case 3: {
+        case 2: {
             char kfilename[USER_PATH_LIMIT];
             if (!copy_str_from_user(kfilename, (const char *)regs->rsi, sizeof(kfilename))) {
                 return ERR_BAD_PTR;
