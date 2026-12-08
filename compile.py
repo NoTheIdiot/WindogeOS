@@ -11,23 +11,24 @@ import tempfile
 import select
 import time
 
-architecture = os.environ.get("ARCH", "x86_64")
-firmware_mode = os.environ.get("FIRMWARE", "BIOS").upper()
-IMAGE_NAME = f"WindogeOS-{architecture}"
+ARCHITECTURE = os.environ.get("ARCH", "x86_64")
+FIRMWARE = os.environ.get("FIRMWARE", "BIOS").upper()
+VERSION = "v0.5-Beta1"
+IMAGE_NAME = f"WindogeOS-{ARCHITECTURE}"
 
 BIN_DIR = os.path.abspath("binaries")
 LIMINE = os.path.join(BIN_DIR, "limine")
-OVMF = os.path.join(BIN_DIR, f"ovmf-code-{architecture}.fd")
+OVMF = os.path.join(BIN_DIR, f"ovmf-code-{ARCHITECTURE}.fd")
 
 LIMINE_BIOS_SYS = os.path.join(BIN_DIR, "limine-bios.sys")
 LIMINE_BIOS_CD = os.path.join(BIN_DIR, "limine-bios-cd.bin")
 LIMINE_UEFI_CD = os.path.join(BIN_DIR, "limine-uefi-cd.bin")
 
-hdd_size_mib = 6
+HDD_SIZE_MIB = 6
 BOOT_PARTITION_SIZE_MIB = 1
 
 USERLAND_PROGRAMS = (
-    "A",
+    "test2",
     "archive",
     "calc",
     "cc",
@@ -46,16 +47,21 @@ USERLAND_PROGRAMS = (
 SYSTEM_PROGRAMS = (
     "dogeshell",
     "settings",
+    "pkg"
 )
 
-DEFAULT_PACKAGED_PROGRAMS = ("vi", "spreadsheet", "archive")
+DEFAULT_PACKAGED_PROGRAMS = (
+    "vi", 
+    "spreadsheet",
+    "archive"
+)
 PACKAGED_PROGRAMS = set(DEFAULT_PACKAGED_PROGRAMS)
 KEEP_PROGRAMS = None
 EXCLUDE_PROGRAMS = set()
 
 USB_STICK_IMG = os.path.abspath("usb.img")
 
-qemu_config = {
+QEMU_CONFIG = {
     "memory": "24M",
     "machine": [],
     "cpu": [],
@@ -75,7 +81,6 @@ boot_image_config = {
     "efi_binary": None,
     "sgdisk_mbr_flags": []
 }
-
 
 def parse_csv_items(values):
     items = []
@@ -168,61 +173,61 @@ def apply_program_filters(args):
 
 
 def configure_target_platform():
-    global architecture, firmware_mode, IMAGE_NAME, OVMF, USB_STICK_IMG
+    global ARCHITECTURE, FIRMWARE, IMAGE_NAME, OVMF, USB_STICK_IMG
 
-    IMAGE_NAME = f"WindogeOS-{architecture}"
-    OVMF = os.path.join(BIN_DIR, f"ovmf-code-{architecture}.fd")
+    IMAGE_NAME = f"WindogeOS-{ARCHITECTURE}"
+    OVMF = os.path.join(BIN_DIR, f"ovmf-code-{ARCHITECTURE}.fd")
     USB_STICK_IMG = os.path.abspath("usb.img")
     boot_image_config["name"] = IMAGE_NAME
-    qemu_config["drive"] = [
+    QEMU_CONFIG["drive"] = [
         "-drive", f"file={USB_STICK_IMG},if=none,id=usbstick,format=raw"
     ]
 
-    if architecture == "x86_64":
-        if firmware_mode == "UEFI":
-            qemu_config["machine"] = ["-M", "q35"]
-            qemu_config["firmware"] = [
+    if ARCHITECTURE == "x86_64":
+        if FIRMWARE == "UEFI":
+            QEMU_CONFIG["machine"] = ["-M", "q35"]
+            QEMU_CONFIG["firmware"] = [
                 "-drive",
                 f"if=pflash,unit=0,format=raw,file={OVMF},readonly=on"
             ]
             boot_image_config["sgdisk_mbr_flags"] = []
-        elif firmware_mode == "BIOS":
-            qemu_config["machine"] = ["-M", "pc"]
-            qemu_config["firmware"] = []
+        elif FIRMWARE == "BIOS":
+            QEMU_CONFIG["machine"] = ["-M", "pc"]
+            QEMU_CONFIG["firmware"] = []
             boot_image_config["sgdisk_mbr_flags"] = ["-m", "1"]
         else:
-            sys.exit(f"Error: Unsupported firmware mode '{firmware_mode}'.")
+            sys.exit(f"Error: Unsupported firmware mode '{FIRMWARE}'.")
 
-        qemu_config["devices"] = ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0"]
+        QEMU_CONFIG["devices"] = ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0"]
         boot_image_config["efi_binary"] = "BOOTX64.EFI"
     else:
-        if firmware_mode == "BIOS":
-            sys.exit(f"Error: BIOS boot is not supported on target architecture {architecture}.")
-        if firmware_mode != "UEFI":
-            sys.exit(f"Error: Unsupported firmware mode '{firmware_mode}'.")
+        if FIRMWARE == "BIOS":
+            sys.exit(f"Error: BIOS boot is not supported on target ARCHITECTURE {ARCHITECTURE}.")
+        if FIRMWARE != "UEFI":
+            sys.exit(f"Error: Unsupported firmware mode '{FIRMWARE}'.")
 
-        qemu_config["machine"] = ["-M", "virt"]
-        qemu_config["devices"] = ["-device", "ramfb", "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0"]
-        qemu_config["firmware"] = ["-drive", f"if=pflash,unit=0,format=raw,file={OVMF},readonly=on"]
+        QEMU_CONFIG["machine"] = ["-M", "virt"]
+        QEMU_CONFIG["devices"] = ["-device", "ramfb", "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0"]
+        QEMU_CONFIG["firmware"] = ["-drive", f"if=pflash,unit=0,format=raw,file={OVMF},readonly=on"]
         boot_image_config["sgdisk_mbr_flags"] = []
 
-        if architecture == "aarch64":
-            qemu_config["cpu"] = ["-cpu", "cortex-a72"]
+        if ARCHITECTURE == "aarch64":
+            QEMU_CONFIG["cpu"] = ["-cpu", "cortex-a72"]
             boot_image_config["efi_binary"] = "BOOTAA64.EFI"
-        elif architecture == "riscv64":
-            qemu_config["cpu"] = ["-cpu", "rv64"]
+        elif ARCHITECTURE == "riscv64":
+            QEMU_CONFIG["cpu"] = ["-cpu", "rv64"]
             boot_image_config["efi_binary"] = "BOOTRISCV64.EFI"
-        elif architecture == "loongarch64":
-            qemu_config["cpu"] = ["-cpu", "la464"]
+        elif ARCHITECTURE == "loongarch64":
+            QEMU_CONFIG["cpu"] = ["-cpu", "la464"]
             boot_image_config["efi_binary"] = "BOOTLOONGARCH64.EFI"
         else:
-            sys.exit(f"Error: Unsupported architecture '{architecture}'.")
+            sys.exit(f"Error: Unsupported ARCHITECTURE '{ARCHITECTURE}'.")
 
 
 configure_target_platform()
 
 
-def run_command(cmd, env=None, cwd=None):
+def shell(cmd, env=None, cwd=None):
     try:
         result = subprocess.run(
             cmd,
@@ -254,10 +259,10 @@ def run_command(cmd, env=None, cwd=None):
 def verify_build_dependencies():
     required = [LIMINE, LIMINE_UEFI_CD]
 
-    if architecture == "x86_64":
+    if ARCHITECTURE == "x86_64":
         required += [LIMINE_BIOS_SYS, LIMINE_BIOS_CD]
 
-    if firmware_mode == "UEFI":
+    if FIRMWARE == "UEFI":
         required.append(OVMF)
 
     missing = [f for f in required if not os.path.isfile(f)]
@@ -305,7 +310,7 @@ def clean_build_artifacts():
         remove_if_untracked(path)
 
     for root in ("kernel", "programs"):
-        remove_if_untracked(os.path.join(root, f"bin-{architecture}"))
+        remove_if_untracked(os.path.join(root, f"bin-{ARCHITECTURE}"))
 
     remove_if_untracked("__pycache__")
 
@@ -326,18 +331,18 @@ def compile_kernel_binary():
     lld_path = shutil.which("ld.lld") or "ld.lld"
     nasm_path = shutil.which("nasm") or "nasm"
 
-    if architecture == "x86_64":
+    if ARCHITECTURE == "x86_64":
         linker_script = os.path.abspath("linkers/x86_64.ld")
-    elif architecture == "aarch64":
+    elif ARCHITECTURE == "aarch64":
         linker_script = os.path.abspath("linkers/arm64.ld")
     else:
-        linker_script = os.path.abspath(f"linkers/{architecture}.ld")
+        linker_script = os.path.abspath(f"linkers/{ARCHITECTURE}.ld")
 
     if not os.path.isfile(linker_script):
         print(f"Error: Linker script not found at {linker_script}")
         sys.exit(1)
 
-    obj_dir = os.path.abspath(f"kernel/bin-{architecture}")
+    obj_dir = os.path.abspath(f"kernel/bin-{ARCHITECTURE}")
     replace_build_directory(obj_dir)
     kernel_output = os.path.abspath("kernel.elf")
 
@@ -361,7 +366,7 @@ def compile_kernel_binary():
         "riscv64": "riscv64-elf",
         "loongarch64": "loongarch64-elf"
     }
-    target_triple = target_triples.get(architecture, f"{architecture}-elf")
+    target_triple = target_triples.get(ARCHITECTURE, f"{ARCHITECTURE}-elf")
 
     object_files = []
     print(f"[BUILD] Compiling kernel for target triple '{target_triple}'...")
@@ -372,14 +377,14 @@ def compile_kernel_binary():
         obj_path = os.path.join(obj_dir, obj_name)
         os.makedirs(os.path.dirname(obj_path), exist_ok=True)
 
-        if src.endswith(".asm") and architecture == "x86_64":
+        if src.endswith(".asm") and ARCHITECTURE == "x86_64":
             compile_cmd = [
                 nasm_path,
                 "-felf64",
                 src,
                 "-o", obj_path
             ]
-        elif src.endswith((".asm", ".s", ".S")) and architecture != "x86_64":
+        elif src.endswith((".asm", ".s", ".S")) and ARCHITECTURE != "x86_64":
             compile_cmd = [
                 clang_path,
                 f"--target={target_triple}",
@@ -402,7 +407,7 @@ def compile_kernel_binary():
                 "-c", src,
                 "-o", obj_path
             ]
-            if architecture == "x86_64":
+            if ARCHITECTURE == "x86_64":
                 compile_cmd.extend(["-mno-red-zone", "-m64"])
         else:
             compile_cmd = [
@@ -420,10 +425,10 @@ def compile_kernel_binary():
                 "-c", src,
                 "-o", obj_path
             ]
-            if architecture == "x86_64":
+            if ARCHITECTURE == "x86_64":
                 compile_cmd.extend(["-mno-red-zone", "-m64"])
 
-        run_command(compile_cmd, env=env)
+        shell(compile_cmd, env=env)
         object_files.append(obj_path)
 
     print(f"[LINK] Linking kernel binary to {kernel_output} using {lld_path}...")
@@ -435,7 +440,7 @@ def compile_kernel_binary():
         "-o", kernel_output
     ] + object_files
 
-    run_command(link_cmd, env=env)
+    shell(link_cmd, env=env)
     print(f"[SUCCESS] Kernel compiled successfully at {kernel_output}")
     return obj_dir
 
@@ -508,7 +513,7 @@ def compile_userland_programs():
         "riscv64": "riscv64-elf",
         "loongarch64": "loongarch64-elf"
     }
-    target_triple = target_triples.get(architecture, f"{architecture}-elf")
+    target_triple = target_triples.get(ARCHITECTURE, f"{ARCHITECTURE}-elf")
 
     lld_emulations = {
         "x86_64": "elf_x86_64",
@@ -516,7 +521,7 @@ def compile_userland_programs():
         "riscv64": "elf64lriscv",
         "loongarch64": "elf64loongarch"
     }
-    lld_emulation = lld_emulations.get(architecture)
+    lld_emulation = lld_emulations.get(ARCHITECTURE)
     libc_obj = None
 
     def get_c_flags(compiler, include_dir=None, allow_sse=False, gc_sections=False):
@@ -534,7 +539,7 @@ def compile_userland_programs():
             cmd.extend(f"-I{directory}" for directory in include_dirs)
         if gc_sections:
             cmd.extend(["-ffunction-sections", "-fdata-sections"])
-        if architecture == "x86_64":
+        if ARCHITECTURE == "x86_64":
             cmd.extend(["-mno-red-zone", "-m64"])
             if not allow_sse:
                 cmd.extend([
@@ -580,8 +585,8 @@ def compile_userland_programs():
             os.makedirs(os.path.dirname(obj_p), exist_ok=True)
 
             if src.endswith(".asm"):
-                if architecture != "x86_64":
-                    print("Error: .asm programs require x86_64 architecture for NASM.")
+                if ARCHITECTURE != "x86_64":
+                    print("Error: .asm programs require x86_64 ARCHITECTURE for NASM.")
                     sys.exit(1)
                 c_cmd = [nasm_path, "-felf64", src, "-o", obj_p]
             elif src.endswith((".cpp", ".cc")):
@@ -591,14 +596,14 @@ def compile_userland_programs():
                 c_cmd = get_c_flags(clang_path, include_dir, allow_sse=allow_sse,
                                     gc_sections=gc_sections) + ["-c", src, "-o", obj_p]
 
-            run_command(c_cmd)
+            shell(c_cmd)
             objs.append(obj_p)
         return objs
 
     user_binaries = []
     system_binaries = []
 
-    out_dir = os.path.abspath(f"programs/bin-{architecture}")
+    out_dir = os.path.abspath(f"programs/bin-{ARCHITECTURE}")
     replace_build_directory(out_dir)
     sys_out_dir = os.path.join(out_dir, "system")
     os.makedirs(out_dir, exist_ok=True)
@@ -606,7 +611,7 @@ def compile_userland_programs():
 
     libc_src = os.path.abspath(os.path.join("dogec", "stdlib.c"))
     libc_obj = os.path.join(out_dir, "libc.o")
-    run_command(
+    shell(
         get_c_flags(clang_path, include_dir=os.path.abspath("dogec"))
         + ["-c", libc_src, "-o", libc_obj]
     )
@@ -636,7 +641,7 @@ def compile_userland_programs():
                     cc_sources, source_base, cc_out, include_dir=inc_dir, allow_sse=True
                 )
                 elf_path = os.path.join(destination_dir, "cc")
-                run_command(make_lld_cmd(elf_path, cc_objs))
+                shell(make_lld_cmd(elf_path, cc_objs))
                 inspect_and_stamp_elf(elf_path)
                 target_list.append(elf_path)
                 print("[SUCCESS] Compiled package: cc")
@@ -659,17 +664,17 @@ def compile_userland_programs():
                 is_asm = item.endswith(".asm")
 
                 if is_asm:
-                    if architecture != "x86_64":
-                        print("Error: .asm programs require x86_64 architecture for NASM.")
+                    if ARCHITECTURE != "x86_64":
+                        print("Error: .asm programs require x86_64 ARCHITECTURE for NASM.")
                         sys.exit(1)
-                    run_command([nasm_path, "-felf64", item_path, "-o", obj_path])
+                    shell([nasm_path, "-felf64", item_path, "-o", obj_path])
                 else:
                     compiler = clangxx_path if is_cpp else clang_path
                     compile_cmd = get_c_flags(compiler) + ["-c", item_path, "-o", obj_path]
-                    run_command(compile_cmd)
+                    shell(compile_cmd)
 
                 link_cmd = make_lld_cmd(elf_path, [obj_path])
-                run_command(link_cmd)
+                shell(link_cmd)
                 inspect_and_stamp_elf(elf_path)
                 target_list.append(elf_path)
                 print(f"[SUCCESS] Compiled {'system ' if is_system_folder else ''}program: {prog_name}")
@@ -703,7 +708,7 @@ def compile_userland_programs():
                 link_cmd = make_lld_cmd(elf_path, obj_files,
                                         gc_sections=gc_sections)
 
-                run_command(link_cmd)
+                shell(link_cmd)
                 inspect_and_stamp_elf(elf_path)
                 target_list.append(elf_path)
                 print(f"[SUCCESS] Compiled {'system ' if is_system_folder else ''}package: {prog_name}")
@@ -744,8 +749,8 @@ def exfat_name_hash(name):
 
 
 def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
-                             include_cc_test, architecture):
-    run_command(["mkfs.exfat", "-n", "WINDOGEOS", partition_path],
+                             include_cc_test, ARCHITECTURE):
+    shell(["mkfs.exfat", "-n", "WINDOGEOS", partition_path],
                 env=os.environ.copy())
 
     image = bytearray(open(partition_path, "rb").read())
@@ -945,7 +950,7 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
         if header.endswith(".h"):
             add_file(directories["include"], header, os.path.join("dogec", header))
 
-    libc_obj = os.path.abspath(os.path.join("programs", f"bin-{architecture}", "libc.o"))
+    libc_obj = os.path.abspath(os.path.join("programs", f"bin-{ARCHITECTURE}", "libc.o"))
     if os.path.isfile(libc_obj):
         add_file(directories["libc"], "libc.o", libc_obj)
     add_file(directories["libc"], "libc.c", os.path.join("dogec", "stdlib.c"))
@@ -959,20 +964,20 @@ def generate_hdd_image(include_cc_test=False):
     user_binaries, system_binaries = compile_userland_programs()
 
     img_target = f"{boot_image_config['name']}.img"
-    print(f"Compiling structured dual-partition disk ({firmware_mode} mode): {img_target}")
+    print(f"Compiling structured dual-partition disk ({FIRMWARE} mode): {img_target}")
 
     if os.path.exists(img_target):
         os.remove(img_target)
 
     with open(img_target, "wb") as f:
-        f.truncate(hdd_size_mib * 1024 * 1024)
+        f.truncate(HDD_SIZE_MIB * 1024 * 1024)
 
     system_environment = os.environ.copy()
     system_environment["PATH"] = system_environment.get("PATH", "") + ":/usr/sbin:/sbin"
 
-    partition_type_p1 = "ef00" if firmware_mode == "UEFI" else "8300"
+    partition_type_p1 = "ef00" if FIRMWARE == "UEFI" else "8300"
     p2_start = 4096
-    total_sectors = (hdd_size_mib * 1024 * 1024) // 512
+    total_sectors = (HDD_SIZE_MIB * 1024 * 1024) // 512
     p2_end = total_sectors - 2048
 
     sgdisk_command = [
@@ -985,15 +990,15 @@ def generate_hdd_image(include_cc_test=False):
     ]
     sgdisk_command.extend(boot_image_config["sgdisk_mbr_flags"])
 
-    run_command(sgdisk_command, env=system_environment)
+    shell(sgdisk_command, env=system_environment)
 
-    if firmware_mode == "BIOS" and architecture == "x86_64" and os.path.exists(LIMINE):
-        run_command([LIMINE, "bios-install", img_target], env=system_environment)
+    if FIRMWARE == "BIOS" and ARCHITECTURE == "x86_64" and os.path.exists(LIMINE):
+        shell([LIMINE, "bios-install", img_target], env=system_environment)
 
     boot_offset = 2048 * 512
     boot_size = (4095 - 2048 + 1) * 512
     esp_image = None
-    if firmware_mode == "UEFI":
+    if FIRMWARE == "UEFI":
         esp_fd, esp_image = tempfile.mkstemp(prefix="windoge-esp-", suffix=".img")
         os.close(esp_fd)
         with open(esp_image, "wb") as esp_file:
@@ -1003,30 +1008,30 @@ def generate_hdd_image(include_cc_test=False):
         boot_volume = f"{img_target}@@{boot_offset}"
 
     try:
-        run_command(["mformat", "-i", boot_volume, "-v", "BOOT"], env=system_environment)
-        run_command(["mmd", "-i", boot_volume, "::/boot"], env=system_environment)
-        run_command(["mmd", "-i", boot_volume, "::/boot/limine"], env=system_environment)
+        shell(["mformat", "-i", boot_volume, "-v", "BOOT"], env=system_environment)
+        shell(["mmd", "-i", boot_volume, "::/boot"], env=system_environment)
+        shell(["mmd", "-i", boot_volume, "::/boot/limine"], env=system_environment)
 
-        if firmware_mode == "UEFI":
-            run_command(["mmd", "-i", boot_volume, "::/EFI"], env=system_environment)
-            run_command(["mmd", "-i", boot_volume, "::/EFI/BOOT"], env=system_environment)
+        if FIRMWARE == "UEFI":
+            shell(["mmd", "-i", boot_volume, "::/EFI"], env=system_environment)
+            shell(["mmd", "-i", boot_volume, "::/EFI/BOOT"], env=system_environment)
 
-        run_command(["mcopy", "-i", boot_volume, "kernel.elf", "::/boot/kernel.elf"], env=system_environment)
+        shell(["mcopy", "-i", boot_volume, "kernel.elf", "::/boot/kernel.elf"], env=system_environment)
 
         if os.path.exists("limine.conf"):
-            run_command(["mcopy", "-i", boot_volume, "limine.conf", "::/limine.conf"], env=system_environment)
-            run_command(["mcopy", "-i", boot_volume, "limine.conf", "::/boot/limine/limine.conf"], env=system_environment)
+            shell(["mcopy", "-i", boot_volume, "limine.conf", "::/limine.conf"], env=system_environment)
+            shell(["mcopy", "-i", boot_volume, "limine.conf", "::/boot/limine/limine.conf"], env=system_environment)
 
-        if firmware_mode == "BIOS" and architecture == "x86_64":
+        if FIRMWARE == "BIOS" and ARCHITECTURE == "x86_64":
             if os.path.exists(LIMINE_BIOS_SYS):
-                run_command(["mcopy", "-i", boot_volume, LIMINE_BIOS_SYS, "::/boot/limine/limine-bios.sys"], env=system_environment)
+                shell(["mcopy", "-i", boot_volume, LIMINE_BIOS_SYS, "::/boot/limine/limine-bios.sys"], env=system_environment)
         else:
             efi_filename = boot_image_config.get("efi_binary")
             uefi_bootloader = os.path.join(BIN_DIR, efi_filename) if efi_filename else ""
             if uefi_bootloader and os.path.exists(uefi_bootloader):
-                run_command(["mcopy", "-i", boot_volume, uefi_bootloader, f"::/EFI/BOOT/{efi_filename}"], env=system_environment)
+                shell(["mcopy", "-i", boot_volume, uefi_bootloader, f"::/EFI/BOOT/{efi_filename}"], env=system_environment)
 
-        if firmware_mode == "UEFI" and esp_image:
+        if FIRMWARE == "UEFI" and esp_image:
             with open(esp_image, "rb") as src_f, open(img_target, "r+b") as dst_f:
                 dst_f.seek(boot_offset)
                 shutil.copyfileobj(src_f, dst_f)
@@ -1054,7 +1059,7 @@ def generate_hdd_image(include_cc_test=False):
             user_binaries,
             system_binaries,
             include_cc_test,
-            architecture,
+            ARCHITECTURE,
         )
 
         with open(partition_path, "rb") as src_file, open(img_target, "r+b") as dst_file:
@@ -1110,8 +1115,8 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
         print(f"Error: Disk image '{img_target}' not found. Build it first using: python compile.py all-img")
         sys.exit(1)
 
-    machine_args = list(qemu_config.get("machine") or ["-M", "q35"])
-    if architecture == "x86_64" and len(machine_args) == 2 and machine_args[0] == "-M":
+    machine_args = list(QEMU_CONFIG.get("machine") or ["-M", "q35"])
+    if ARCHITECTURE == "x86_64" and len(machine_args) == 2 and machine_args[0] == "-M":
         machine_args[1] = f"{machine_args[1]},pcspk-audiodev=snd0"
 
     capture_path = "net.pcap"
@@ -1128,7 +1133,7 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
         temporary_paths.append(run_log_path)
 
     qemu_arguments = [
-        f"qemu-system-{architecture}",
+        f"qemu-system-{ARCHITECTURE}",
         "-audiodev", "none,id=snd0",
     ] + machine_args + [
         "-drive", f"id=disk,file={img_target},format=raw,if=none",
@@ -1143,15 +1148,15 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
     if test_commands or boot_output_marker:
         qemu_arguments += ["-display", "none"]
 
-    if qemu_config.get("cpu"):
-        qemu_arguments += qemu_config["cpu"]
+    if QEMU_CONFIG.get("cpu"):
+        qemu_arguments += QEMU_CONFIG["cpu"]
 
-    config_devices = qemu_config.get("devices", [])
+    config_devices = QEMU_CONFIG.get("devices", [])
     qemu_arguments += config_devices
-    qemu_arguments += ["-m", qemu_config["memory"]]
+    qemu_arguments += ["-m", QEMU_CONFIG["memory"]]
 
-    if qemu_config.get("firmware"):
-        qemu_arguments += qemu_config["firmware"]
+    if QEMU_CONFIG.get("firmware"):
+        qemu_arguments += QEMU_CONFIG["firmware"]
 
     print(f"[QEMU] Running command: {' '.join(qemu_arguments)}")
 
@@ -1371,7 +1376,7 @@ def run_menuconfig(initial_no_default_pkgs=False, initial_include_cc_test=False)
             height, width = stdscr.getmaxyx()
             cursor_row = selectable_indices[sel_pos]
 
-            header = f" WindogeOS Menuconfig ({architecture} / {firmware_mode}) "
+            header = f" WindogeOS Menuconfig ({ARCHITECTURE} / {FIRMWARE}) "
             stdscr.addnstr(0, 0, header.ljust(max(1, width - 1)), width - 1, curses.A_REVERSE)
             help_line = "Up/Down: Move | Space/Enter: Toggle/Cycle | A: Keep All | N: Skip Userland | S: Save & Build | Q: Quit"
             stdscr.addnstr(1, 0, help_line, width - 1)
@@ -1531,8 +1536,12 @@ def build_arg_parser():
 
 
 def main(argv=None):
-    global architecture, firmware_mode
+    global ARCHITECTURE, FIRMWARE
 
+    print("Building WindogeOS Operating System.")
+    print(f"Arch> {ARCHITECTURE}")
+    print(f"version> {VERSION}")
+    print(f"Firmware> {FIRMWARE}\n===============================================================")
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
@@ -1585,8 +1594,8 @@ def main(argv=None):
     elif requested_action == "status":
         image_path = f"{boot_image_config['name']}.img"
         kernel_path = "kernel.elf"
-        print(f"Target: {architecture}")
-        print(f"Firmware: {firmware_mode}")
+        print(f"Target: {ARCHITECTURE}")
+        print(f"Firmware: {FIRMWARE}")
         print(f"Kernel: {'present' if os.path.isfile(kernel_path) else 'missing'}")
         print(f"Disk image: {'present' if os.path.isfile(image_path) else 'missing'} "
               f"({image_path})")
