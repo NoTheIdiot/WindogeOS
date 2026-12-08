@@ -78,34 +78,25 @@ bool init_apic(void);
 bool init_apic_timer(uint8_t vector, uint32_t initial_count);
 void apic_tick(void);
 
-#define ATA_DATA        0x1F0
-#define ATA_SECTOR_COUNT 0x1F2
-#define ATA_LBA_LOW     0x1F3
-#define ATA_LBA_MID     0x1F4
-#define ATA_LBA_HIGH    0x1F5
-#define ATA_DRIVE_HEAD  0x1F6
-#define ATA_STATUS      0x1F7
-#define ATA_COMMAND     0x1F7
-#define ATA_STATUS_ERR  0x01
-#define ATA_STATUS_DF   0x20
-#define ATA_STATUS_DRQ  0x08
-#define ATA_STATUS_BSY  0x80
-#define ATA_TIMEOUT     1000000000U
-
 #define ATA_DATA         0x1F0
 #define ATA_FEATURES     0x1F1
+#define ATA_SECTOR_COUNT 0x1F2
 #define ATA_SECTOR_CNT   0x1F2
 #define ATA_LBA_LOW      0x1F3
 #define ATA_LBA_MID      0x1F4
 #define ATA_LBA_HIGH     0x1F5
 #define ATA_DRIVE_HEAD   0x1F6
-#define ATA_COMMAND      0x1F7
 #define ATA_STATUS       0x1F7
+#define ATA_COMMAND      0x1F7
+#define ATA_STATUS_ERR   0x01
+#define ATA_STATUS_DF    0x20
+#define ATA_STATUS_DRQ   0x08
+#define ATA_STATUS_BSY   0x80
+#define ATA_TIMEOUT      1000000000U
 #define ATA_DRIVE_COUNT  2
 
-#ifndef BLOCK_SIZE
 #define BLOCK_SIZE       512
-#endif
+
 #define ATA_PRIMARY_MASTER     0
 #define ATA_PRIMARY_SLAVE      1
 #define ATA_SECONDARY_MASTER   2
@@ -131,9 +122,9 @@ typedef struct __attribute__((packed)) {
     uint64_t offset;        // offset
     uint64_t volume;        // volume length
     uint32_t foffset;       // fat offset, from FAT origin
-    uint32_t flength;       // fat length, size of a FAT in unit of 
+    uint32_t flength;       // fat length, size of a FAT in unit of
                             // sector
-    uint32_t choffset;      // cluster heap offset origin from the top 
+    uint32_t choffset;      // cluster heap offset origin from the top
                             // of the volume.
     uint32_t ccount;        // cluster count, about of clusters on drive.
     uint32_t fcord;         // first cluster at root
@@ -208,7 +199,7 @@ typedef struct {
     uint32_t root_cluster;          // the cluster at root
     uint32_t cluster_count;         // mate, how many clusters are there?
 
-    // second stage, where you get your hopes up then fall 
+    // second stage, where you get your hopes up then fall
     // into depression, Also known has bitmaps and upcases.
     uint32_t bitmap_cluster;
     uint64_t bitmap_size;
@@ -236,18 +227,6 @@ typedef struct __attribute__((packed)) {
     uint64_t size;                  // size of table;
 } upcase;
 
-uint8_t get_perm(mount_t *vol, uint32_t dir_cluster, const char *target_name, uint8_t default_perm);
-int mount(mount_t *vol, uint8_t *cluster_buf);
-int create_file(mount_t *vol, const char *name);
-int write_file(mount_t *vol, const char *name, const uint8_t* data, uint64_t size);
-int read_file(mount_t *vol, const char *name, uint8_t* out_buf, uint64_t max_size, uint64_t *bytes_read_out);
-int read_file_at(mount_t *vol, const char *name, uint8_t* out_buf, uint64_t offset, uint64_t size, uint64_t *bytes_read_out);
-int append_file(mount_t *vol, const char *name, const uint8_t* data, uint64_t size);
-int create_dir(mount_t *vol, const char *path);
-int delete_file(mount_t *vol, const char *name);
-int change_dir(mount_t *vol, const char *path);
-void get_cwd(char* buffer, int size);
-
 typedef struct {
     char name[256];
     uint32_t size;
@@ -256,30 +235,27 @@ typedef struct {
     uint8_t perm;
 } fs_t;
 
-
 // paging macros
-#define PAGE_PRESENT  (1ULL << 0)
-#define PAGE_WRITABLE (1ULL << 1)
-#define PAGE_USER     (1ULL << 2)
+#define PAGE_PRESENT       (1ULL << 0)
+#define PAGE_WRITABLE      (1ULL << 1)
+#define PAGE_USER          (1ULL << 2)
 #define PAGE_WRITE_THROUGH (1ULL << 3)
 #define PAGE_CACHE_DISABLE (1ULL << 4)
-#define PAGE_LARGE    (1ULL << 7)
-#define PAGE_NO_EXECUTE (1ULL << 63)
-#define PAGE_ADDRESS_MASK 0x000FFFFFFFFFF000ULL
-#define MSR_IA32_EFER 0xC0000080
+#define PAGE_LARGE         (1ULL << 7)
+#define PAGE_HUGE          (1ULL << 7)
+#define PAGE_NO_EXECUTE    (1ULL << 63)
+#define PTE_NX             (1ULL << 63)
+#define PAGE_ADDRESS_MASK  0x000FFFFFFFFFF000ULL
+#define PTE_ADDR_MASK      0x000FFFFFFFFFF000ULL
+#define MSR_IA32_EFER      0xC0000080
+#define EFER_NXE           (1ULL << 11)
+#define DATA_AMOUNT        8192
+#define PAGE_USER_FLAGS    (PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER)
 
-#define ALIGN_UP(x, align) (((x) + ((align)-1)) & ~((align)-1))
-#define ALIGN_DOWN(x, align) ((x) & ~((align)-1))
+#define ALIGN_UP(x, align)   (((x) + ((align) - 1)) & ~((align) - 1))
+#define ALIGN_DOWN(x, align) ((x) & ~((align) - 1))
 
-#define PAGE_SIZE     0x1000
-#define PAGE_HUGE      (1ULL << 7)
-#define PTE_NX        (1ULL << 63)
-#define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
-
-#define MSR_IA32_EFER       0xC0000080
-#define EFER_NXE            (1ULL << 11)
-#define DATA_AMOUNT         8192
-#define PAGE_USER_FLAGS     (PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER)
+#define PAGE_SIZE          0x1000
 
 void      *map_kernel_mmio(uint64_t phys_addr, size_t size);
 void      cleanup_pages(void);
@@ -291,16 +267,17 @@ bool      map_page(uintptr_t virt_addr, uintptr_t phys_addr, uint64_t flags);
 uintptr_t unmap_page(uintptr_t virt_addr);
 void      setup_ring3_memory(uint64_t user_code_virt, uint64_t user_stack_virt, const uint8_t *user_code, size_t code_size);
 uintptr_t create_pml4(void);
-bool map_page_pml4(uintptr_t pml4_phys, uintptr_t virt_addr, uintptr_t phys_addr, uint64_t flags);
+bool      map_page_pml4(uintptr_t pml4_phys, uintptr_t virt_addr, uintptr_t phys_addr, uint64_t flags);
 uintptr_t unmap_page_pml4(uintptr_t pml4_phys, uintptr_t virt_addr);
-void destroy_pml4(uintptr_t pml4_phys);
-void zero_page_4k(void *virt_addr);
+void      destroy_pml4(uintptr_t pml4_phys);
+void      zero_page_4k(void *virt_addr);
 
 // pcie, sata, usb or some io shit
-void pcie_init_system(uint64_t v_addr, uint8_t start_bus, uint8_t end_bus);
-void init_pcie(void);
+void     pcie_init_system(uint64_t v_addr, uint8_t start_bus, uint8_t end_bus);
+void     init_pcie(void);
 uint32_t pcie_read32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset);
-void pcie_write32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset, uint32_t value);
+void     pcie_write32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset, uint32_t value);
+
 typedef struct {
     uint64_t address;
     uint64_t size;
@@ -320,46 +297,48 @@ pci_bar_t pci_get_bar(uint8_t bus, uint8_t slot, uint8_t func, uint8_t bar_index
 bool      pci_find_ahci(uint8_t *out_bus, uint8_t *out_slot, uint8_t *out_func, uint64_t *out_bar5_phys);
 
 // sata and ahci
-void ahci_sata_init(uintptr_t ecam_base_addr);
-int ahci_exec_cmd(uint32_t port_num, uint64_t lba, uint32_t count, uint8_t write, uintptr_t buf_phys);
+void     ahci_sata_init(uintptr_t ecam_base_addr);
+int      ahci_exec_cmd(uint32_t port_num, uint64_t lba, uint32_t count, uint8_t write, uintptr_t buf_phys);
 
-int ata_select_drive(uint8_t drive);
-uint8_t ata_current_drive(void);
-int ata_drive_present(uint8_t drive);
+int      ata_select_drive(uint8_t drive);
+uint8_t  ata_current_drive(void);
+int      ata_drive_present(uint8_t drive);
 uint64_t ata_drive_sector_count(uint8_t drive);
-int ata_read_sector(uint8_t drive, uint64_t lba, uint8_t *buffer);
-int ata_write_sector(uint8_t drive, uint64_t lba, const uint8_t *buffer);
-void ata_probe_devices(void);
-void sata_init(uintptr_t ecam_base_addr);
+int      ata_read_sector(uint8_t drive, uint64_t lba, uint8_t *buffer);
+int      ata_write_sector(uint8_t drive, uint64_t lba, const uint8_t *buffer);
+void     ata_probe_devices(void);
+void     sata_init(uintptr_t ecam_base_addr);
 
 // exfat
-int mount(mount_t *vol, uint8_t *cluster_buf);
-int create_file(mount_t *vol, const char *name);
-int write_file(mount_t *vol, const char *name, const uint8_t* data, uint64_t size);
-int read_file(mount_t *vol, const char *name, uint8_t* out_buf, uint64_t max_size, uint64_t *bytes_read_out);
-int append_file(mount_t *vol, const char *name, const uint8_t* data, uint64_t size);
-int create_dir(mount_t *vol, const char *path);
-int delete_file(mount_t *vol, const char *name);
-int change_dir(mount_t *vol, const char *path);
-void get_cwd(char* buffer, int size);
+uint8_t get_perm(mount_t *vol, uint32_t dir_cluster, const char *target_name, uint8_t default_perm);
+int     mount(mount_t *vol, uint8_t *cluster_buf);
+int     create_file(mount_t *vol, const char *name);
+int     write_file(mount_t *vol, const char *name, const uint8_t *data, uint64_t size);
+int     read_file(mount_t *vol, const char *name, uint8_t *out_buf, uint64_t max_size, uint64_t *bytes_read_out);
+int     read_file_at(mount_t *vol, const char *name, uint8_t *out_buf, uint64_t offset, uint64_t size, uint64_t *bytes_read_out);
+int     append_file(mount_t *vol, const char *name, const uint8_t *data, uint64_t size);
+int     create_dir(mount_t *vol, const char *path);
+int     delete_file(mount_t *vol, const char *name);
+int     change_dir(mount_t *vol, const char *path);
+void    get_cwd(char *buffer, int size);
 
 // vfs
-int fs_mount(void);
-int fs_get_size(char *filename, uint32_t *size);
-int fs_create(char* filename);
-int fs_read(char* filename, char* data, uint64_t size);
-int fs_write(char* filename, char* data, uint64_t size);
-int fs_append_raw(char* filename, uint8_t* data, uint64_t size);
+int  fs_mount(void);
+int  fs_get_size(char *filename, uint32_t *size);
+int  fs_create(char *filename);
+int  fs_read(char *filename, char *data, uint64_t size);
+int  fs_write(char *filename, char *data, uint64_t size);
+int  fs_append_raw(char *filename, uint8_t *data, uint64_t size);
 bool fs_exists(char *filename);
-int fs_write_force(char* filename, char* data, uint64_t size);
-int fs_list(char* path, fs_t* out, int max_entries);
-int fs_mkdir(char* path);
-int fs_chdir(char* path);
-void fs_get_dir(char* buffer, int size);
-int fs_delete(char* filename);
-int fs_read_raw(char *filename, uint8_t *buffer, uint64_t size);
-int fs_write_raw(char* filename, uint8_t* buffer, uint64_t size);
-int fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t size);
+int  fs_write_force(char *filename, char *data, uint64_t size);
+int  fs_list(char *path, fs_t *out, int max_entries);
+int  fs_mkdir(char *path);
+int  fs_chdir(char *path);
+void fs_get_dir(char *buffer, int size);
+int  fs_delete(char *filename);
+int  fs_read_raw(char *filename, uint8_t *buffer, uint64_t size);
+int  fs_write_raw(char *filename, uint8_t *buffer, uint64_t size);
+int  fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t size);
 
 // usb (just xhci, wait usb 4 exists?)
 #define XHCI_USBCMD               0x00u
@@ -397,6 +376,8 @@ int fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t si
 #define RING_SIZE                 64u
 #define KEY_BUF_SIZE              128u
 
+#define USB_REQ_CLEAR_FEATURE   1u
+#define USB_FEAT_ENDPOINT_HALT  0u
 #define USB_REQ_GET_DESCRIPTOR    0x06u
 #define USB_REQ_SET_CONFIGURATION 0x09u
 #define USB_DESC_DEVICE           0x01u
@@ -406,6 +387,7 @@ int fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t si
 #define USB_SUBCLASS_BOOT         0x01u
 #define USB_PROTO_KEYBOARD        0x01u
 #define USB_PROTO_MOUSE           0x02u
+#define HID_REQ_SET_IDLE          0x0Au
 #define HID_REQ_SET_PROTOCOL      0x0Bu
 #define HID_PROTO_BOOT            0x00u
 
@@ -424,6 +406,34 @@ int fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t si
 #define SCSI_OP_READ_CAP_10       0x25u
 #define SCSI_OP_READ_10           0x28u
 #define SCSI_OP_WRITE_10          0x2Au
+
+#define XHCI_CC_SUCCESS           1u
+#define XHCI_CC_STALL_ERROR       6u
+#define XHCI_CC_SHORT_PACKET      13u
+
+#define KEY_F1      0x80
+#define KEY_F2      0x81
+#define KEY_F3      0x82
+#define KEY_F4      0x83
+#define KEY_F5      0x84
+#define KEY_F6      0x85
+#define KEY_F7      0x86
+#define KEY_F8      0x87
+#define KEY_F9      0x88
+#define KEY_F10     0x89
+#define KEY_F11     0x8A
+#define KEY_F12     0x8B
+
+#define KEY_INSERT  0x8C
+#define KEY_HOME    0x8D
+#define KEY_PGUP    0x8E
+#define KEY_DEL     0x8F
+#define KEY_END     0x90
+#define KEY_PGDN    0x91
+#define KEY_RIGHT   0x92
+#define KEY_LEFT    0x93
+#define KEY_DOWN    0x94
+#define KEY_UP      0x95
 
 #define CTX_SLOT_DW0(route, speed, mtt, hub, entries) \
     (((uint32_t)(route) & 0xFFFFFu) | (((uint32_t)(speed) & 0xFu) << 20) | \
@@ -545,6 +555,10 @@ void dma_free_pages(void *virt, size_t size);
 
 void key_push(char c);
 bool key_pop(char *out);
+void hid_set_fn_state(bool pressed);
+void hid_toggle_fn_state(void);
+bool hid_get_fn_state(void);
+char hid_usage_to_ascii_ex(uint8_t usage, bool shift, bool caps_lock);
 char hid_usage_to_ascii(uint8_t usage, bool shift);
 
 void ring_init(xhci_ring_t *r, xhci_trb_t *buf, phys_addr_t phys);
@@ -566,9 +580,11 @@ bool xhci_configure_ep_in(usb_device_t *dev, uint8_t interval_exp);
 bool xhci_configure_msc_endpoints(usb_device_t *dev);
 void hid_queue_kbd_poll(usb_device_t *dev);
 void hid_queue_mouse_poll(usb_device_t *dev);
-bool hid_init_device(usb_device_t *dev, uint8_t iface_proto);
+bool hid_init_device(usb_device_t *dev, uint8_t iface_subclass, uint8_t iface_proto, uint8_t iface_num);
+void hid_process_kbd_report_ex(const uint8_t *rpt, uint16_t len);
 void hid_process_kbd_report(const uint8_t rpt[8]);
 void hid_process_mouse_report(const uint8_t rpt[4]);
+void hid_poll_events(void);
 
 bool msc_bulk_transfer(usb_device_t *dev, bool dir_in,
                        void *buf, phys_addr_t phys, uint32_t len);
@@ -588,8 +604,6 @@ int usb_msc_write_sector(uint64_t lba, const uint8_t *buffer);
 int init_keyboard(void);
 char get_key(void);
 void emit_char(char c, bool mask);
-int init_keyboard(void);
-char get_key(void);
 
 // date and time RTC
 void init_rtc_time(void);
@@ -724,13 +738,6 @@ const char *user_current_name(void);
 int     user_add(const char *username, const char *password, uint8_t is_admin);
 int     user_remove(const char *username);
 int     user_passwd(const char *username, const char *new_password);
-
-#define KEY_RIGHT 0x80
-#define KEY_LEFT  0x81
-#define KEY_DOWN  0x82
-#define KEY_UP    0x83
-#define KEY_F1    0x84
-#define KEY_F2    0x85
 
 // power acpi
 void reboot(void);
@@ -879,10 +886,10 @@ void net_irq_handler(void);
 void start_network(void);
 void test_networking(void);
 
-//nvme 
-int  init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
-bool nvme_read(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
-bool nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
+// nvme
+int          init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
+bool         nvme_read(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
+bool         nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
 
 #define NVME_REG_CAP    0x0000U
 #define NVME_REG_VS     0x0008U
@@ -917,50 +924,6 @@ drive_type_t storage_drive_type(void);
 int          storage_read_sector(uint64_t lba, uint8_t *buffer);
 int          storage_write_sector(uint64_t lba, const uint8_t *buffer);
 
-#define NVME_REG_CAP           0x0000U
-#define NVME_REG_VS            0x0008U
-#define NVME_REG_CC            0x0014U
-#define NVME_REG_CSTS          0x001CU
-#define NVME_REG_AQA           0x0024U
-#define NVME_REG_ASQ           0x0028U
-#define NVME_REG_ACQ           0x0030U
-#define NVME_REG_DBS           0x1000U
-
-#define NVME_CC_EN             (1U << 0)
-#define NVME_CC_CSS_NVM        (0U << 4)
-#define NVME_CC_MPS_SHIFT      7U
-#define NVME_CC_AMS_RR         (0U << 11)
-#define NVME_CC_SHN_NONE       (0U << 14)
-#define NVME_CC_SHN_BIT        14U
-#define NVME_CC_IOSQES_SHIFT   16U
-#define NVME_CC_IOCQES_SHIFT   20U
-#define NVME_CC_IOSQES         (6U << 16)
-#define NVME_CC_IOCQES         (4U << 20)
-
-#define NVME_CSTS_RDY          (1U << 0)
-#define NVME_CSTS_CFS          (1U << 1)
-
-#define NVME_Q_DEPTH           32U
-
-#define NVME_ADMIN_DEL_IOSQ    0x00U
-#define NVME_ADMIN_CREATE_IOSQ 0x01U
-#define NVME_ADMIN_DEL_IOCQ    0x04U
-#define NVME_ADMIN_CREATE_IOCQ 0x05U
-#define NVME_ADMIN_IDENTIFY    0x06U
-
-#define NVME_IO_WRITE          0x01U
-#define NVME_IO_READ           0x02U
-
-int          init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
-bool         nvme_read(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
-bool         nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
-int          init_keyboard(void);
-char         get_key(void);
-int          storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
-drive_type_t storage_drive_type(void);
-int          storage_read_sector(uint64_t lba, uint8_t *buffer);
-int          storage_write_sector(uint64_t lba, const uint8_t *buffer);
-
 #define MAX_CPUS 256
 
 typedef struct {
@@ -976,12 +939,12 @@ typedef struct {
     volatile uint32_t locked;
 } spinlock_t;
 
-void init_smp(void);
-uint32_t smp_cpu_count(void);
-uint32_t smp_current_cpu_index(void);
+void         init_smp(void);
+uint32_t     smp_cpu_count(void);
+uint32_t     smp_current_cpu_index(void);
 cpu_local_t *smp_current_cpu(void);
-void smp_send_ipi(uint32_t target_lapic_id, uint8_t vector);
-void spin_lock(spinlock_t *lock);
-void spin_unlock(spinlock_t *lock);
+void         smp_send_ipi(uint32_t target_lapic_id, uint8_t vector);
+void         spin_lock(spinlock_t *lock);
+void         spin_unlock(spinlock_t *lock);
 
 #endif
