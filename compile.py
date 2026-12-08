@@ -1,819 +1,6 @@
 #!/usr/bin/env python3
 
 import argparse
-import os
-import sys
-import shutil
-import struct
-import subprocess
-import tempfile
-import select
-import time
-
-architecture = os.environ.get("ARCH", "x86_64")
-firmware_mode = os.environ.get("FIRMWARE", "BIOS").upper()
-IMAGE_NAME = f"WindogeOS-{architecture}"
-
-BIN_DIR = os.path.abspath("binaries")
-LIMINE = os.path.join(BIN_DIR, "limine")
-OVMF = os.path.join(BIN_DIR, f"ovmf-code-{architecture}.fd")
-
-LIMINE_BIOS_SYS = os.path.join(BIN_DIR, "limine-bios.sys")
-LIMINE_BIOS_CD = os.path.join(BIN_DIR, "limine-bios-cd.bin")
-LIMINE_UEFI_CD = os.path.join(BIN_DIR, "limine-uefi-cd.bin")
-
-hdd_size_mib = 6
-BOOT_PARTITION_SIZE_MIB = 1
-PACKAGED_PROGRAMS = ("vi", "spreadsheet", "archive")
-
-USB_STICK_IMG = os.path.abspath(f"usb.img")
-
-qemu_config = {
-    "memory": "24M",
-    "machine": [],
-    "cpu": [],
-    "drive": [
-        "-drive", f"file={USB_STICK_IMG},if=none,id=usbstick,format=raw"
-    ],
-    "devices": [
-        "-device", "qemu-xhci,id=xhci",
-        "-device", "usb-kbd,bus=xhci.0",
-        "-device", "usb-storage,bus=xhci.0,drive=usbstick"
-    ],
-    "firmware": []
-}
-
-boot_image_config = {
-    "name": IMAGE_NAME,
-    "efi_binary": None,
-    "sgdisk_mbr_flags": []
-}
-
-
-def run_command(cmd, env=None, cwd=None):
-    try:
-        result = subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=True
-        )
-        if result.stdout.strip():
-            print(result.stdout)
-        if result.stderr.strip():
-            print(result.stderr)
-        return result
-    except subprocess.CalledProcessError as e:
-        print("\n================================================")
-        print("BUILD FAILED")
-        print("================================================")
-        if e.stdout:
-            print("\n--- STDOUT ---")
-            print(e.stdout)
-        if e.stderr:
-            print("\n--- STDERR ---")
-            print(e.stderr)
-        print(f"\nExit code: {e.returncode}")
-        sys.exit(e.returncode)
-
-
-if architecture == "x86_64":
-    if firmware_mode == "UEFI":
-        qemu_config["machine"] = ["-M", "q35"]
-        qemu_config["firmware"] = [
-            "-drive",
-            f"if=pflash,unit=0,format=raw,file={OVMF},readonly=on"
-        ]
-    elif firmware_mode == "BIOS":
-        qemu_config["machine"] = ["-M", "pc"]
-        boot_image_config["sgdisk_mbr_flags"] = ["-m", "1"]
-    else:
-        sys.exit(f"Error: Unsupported firmware mode '{firmware_mode}'.")
-
-    qemu_config["devices"] = ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0"]
-    boot_image_config["efi_binary"] = "BOOTX64.EFI"
-else:
-    if firmware_mode == "BIOS":
-        sys.exit(f"Error: BIOS boot is not supported on target architecture {architecture}.")
-    if firmware_mode != "UEFI":
-        sys.exit(f"Error: Unsupported firmware mode '{firmware_mode}'.")
-
-    qemu_config["machine"] = ["-M", "virt"]
-    qemu_config["devices"] = ["-device", "ramfb", "-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0"]
-    qemu_config["firmware"] = ["-drive", f"if=pflash,unit=0,format=raw,file={OVMF},readonly=on"]
-
-    if architecture == "aarch64":
-        qemu_config["cpu"] = ["-cpu", "cortex-a72"]
-        boot_image_config["efi_binary"] = "BOOTAA64.EFI"
-    elif architecture == "riscv64":
-        qemu_config["cpu"] = ["-cpu", "rv64"]
-        boot_image_config["efi_binary"] = "BOOTRISCV64.EFI"
-    elif architecture == "loongarch64":
-        qemu_config["cpu"] = ["-cpu", "la464"]
-        boot_image_config["efi_binary"] = "BOOTLOONGARCH64.EFI"
-    else:
-        sys.exit(f"Error: Unsupported architecture '{architecture}'.")
-
-
-def verify_build_dependencies():
-    required = [LIMINE, LIMINE_UEFI_CD]
-
-    if architecture == "x86_64":
-        required += [LIMINE_BIOS_SYS, LIMINE_BIOS_CD]
-
-    if firmware_mode == "UEFI":
-        required.append(OVMF)
-
-    missing = [f for f in required if not os.path.isfile(f)]
-
-    if missing:
-        print("\nMissing binaries:\n")
-        for f in missing:
-            print(f"  {f}")
-        sys.exit(1)
-
-
-def find_clang():
-    for name in ["clang", "clang-18", "clang-17", "clang-16", "clang-15", "clang-14", "clang-13", "clang-12"]:
-        path = shutil.which(name)
-        if path:
-            return path
-    return "clang"
-
-
-def clean_build_artifacts():
-    removed = []
-
-    def remove_if_untracked(path):
-        if not os.path.lexists(path):
-            return
-        result = subprocess.run(
-            ["git", "ls-files", "--", path],
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        if result.stdout.strip():
-            print(f"[CLEAN] Preserving tracked path: {path}")
-            return
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path)
-        else:
-            os.remove(path)
-        removed.append(path)
-
-    for path in (
-        "kernel.elf",
-        f"{boot_image_config['name']}.img",
-    ):
-        remove_if_untracked(path)
-
-    for root in ("kernel", "programs"):
-        remove_if_untracked(os.path.join(root, f"bin-{architecture}"))
-
-    remove_if_untracked("__pycache__")
-
-    if removed:
-        print("[CLEAN] Removed:")
-        for path in removed:
-            print(f"  {path}")
-    else:
-        print("[CLEAN] No generated build artifacts found")
-
-
-def compile_kernel_binary():
-    verify_build_dependencies()
-    env = os.environ.copy()
-
-    clang_path = find_clang()
-    clangxx_path = shutil.which("clang++") or "clang++"
-    lld_path = shutil.which("ld.lld") or "ld.lld"
-    nasm_path = shutil.which("nasm") or "nasm"
-
-    if architecture == "x86_64":
-        linker_script = os.path.abspath("linkers/x86_64.ld")
-    elif architecture == "aarch64":
-        linker_script = os.path.abspath("linkers/arm64.ld")
-    else:
-        linker_script = os.path.abspath(f"linkers/{architecture}.ld")
-
-    if not os.path.isfile(linker_script):
-        print(f"Error: Linker script not found at {linker_script}")
-        sys.exit(1)
-
-    obj_dir = os.path.abspath(f"kernel/bin-{architecture}")
-    replace_build_directory(obj_dir)
-    kernel_output = os.path.abspath("kernel.elf")
-
-    kernel_src_dir = os.path.abspath("kernel")
-    source_files = []
-    if os.path.exists(kernel_src_dir):
-        for root, dirs, files in os.walk(kernel_src_dir):
-            if "bin-" in root:
-                continue
-            for file in files:
-                if file.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
-                    source_files.append(os.path.join(root, file))
-
-    if not source_files:
-        print("Error: No kernel source files found in 'kernel/' directory!")
-        sys.exit(1)
-
-    target_triples = {
-        "x86_64": "x86_64-elf",
-        "aarch64": "aarch64-elf",
-        "riscv64": "riscv64-elf",
-        "loongarch64": "loongarch64-elf"
-    }
-    target_triple = target_triples.get(architecture, f"{architecture}-elf")
-
-    object_files = []
-    print(f"[BUILD] Compiling kernel for target triple '{target_triple}'...")
-
-    for src in source_files:
-        rel_path = os.path.relpath(src, kernel_src_dir)
-        obj_name = os.path.splitext(rel_path)[0] + ".o"
-        obj_path = os.path.join(obj_dir, obj_name)
-        os.makedirs(os.path.dirname(obj_path), exist_ok=True)
-
-        if src.endswith(".asm") and architecture == "x86_64":
-            compile_cmd = [
-                nasm_path,
-                "-felf64",
-                src,
-                "-o", obj_path
-            ]
-        elif src.endswith((".asm", ".s", ".S")) and architecture != "x86_64":
-            compile_cmd = [
-                clang_path,
-                f"--target={target_triple}",
-                "-c", src,
-                "-o", obj_path
-            ]
-        elif src.endswith((".cpp", ".cc")):
-            compile_cmd = [
-                clangxx_path,
-                f"--target={target_triple}",
-                "-Ikernel/headers",
-                "-ffreestanding",
-                "-fno-pie",
-                "-mcmodel=kernel",
-                "-mno-sse",
-                "-mno-mmx",
-                "-mno-sse2",
-                "-mno-avx",
-                "-fno-stack-protector",
-                "-c", src,
-                "-o", obj_path
-            ]
-            if architecture == "x86_64":
-                compile_cmd.extend(["-mno-red-zone", "-m64"])
-        else:
-            compile_cmd = [
-                clang_path,
-                f"--target={target_triple}",
-                "-Ikernel/headers",
-                "-ffreestanding",
-                "-fno-pie",
-                "-mcmodel=kernel",
-                "-fno-stack-protector",
-                "-mno-sse",
-                "-mno-mmx",
-                "-mno-sse2",
-                "-mno-avx",
-                "-c", src,
-                "-o", obj_path
-            ]
-            if architecture == "x86_64":
-                compile_cmd.extend(["-mno-red-zone", "-m64"])
-
-        run_command(compile_cmd, env=env)
-        object_files.append(obj_path)
-
-    print(f"[LINK] Linking kernel binary to {kernel_output} using {lld_path}...")
-    link_cmd = [
-        lld_path,
-        "-nostdlib",
-        "-static",
-        "-T", linker_script,
-        "-o", kernel_output
-    ] + object_files
-
-    run_command(link_cmd, env=env)
-    print(f"[SUCCESS] Kernel compiled successfully at {kernel_output}")
-    return obj_dir
-
-
-def inspect_and_stamp_elf(elf_path):
-    with open(elf_path, "r+b") as f:
-        header = f.read(64)
-        if len(header) < 64 or header[:4] != b"\x7fELF":
-            raise RuntimeError(f"Output file is not a valid ELF binary: {elf_path}")
-
-        ei_class = header[4]
-        ei_data = header[5]
-        endian = "<" if ei_data == 1 else ">"
-
-        if ei_class == 2:
-            e_type, e_machine, _, e_entry, e_phoff = struct.unpack_from(endian + "HHIQQ", header, 16)
-            e_phentsize, e_phnum = struct.unpack_from(endian + "HH", header, 54)
-        else:
-            e_type, e_machine = struct.unpack_from(endian + "HH", header, 16)
-            e_entry = 0
-            e_phoff = 0
-            e_phentsize = 0
-            e_phnum = 0
-
-        f.seek(7)
-        f.write(b"\x44")
-
-        print(
-            f"  [ELF] {os.path.basename(elf_path)}: "
-            f"type={e_type} mach={e_machine} entry=0x{e_entry:x} "
-            f"phoff=0x{e_phoff:x} phnum={e_phnum} phentsize={e_phentsize}"
-        )
-
-        if ei_class == 2 and e_phoff > 0 and e_phentsize >= 56 and e_phnum > 0:
-            f.seek(e_phoff)
-            ph_table = f.read(e_phnum * e_phentsize)
-            for idx in range(e_phnum):
-                entry = ph_table[idx * e_phentsize:(idx + 1) * e_phentsize]
-                if len(entry) < 56:
-                    break
-                p_type, p_flags, p_offset, p_vaddr, _, p_filesz, p_memsz = struct.unpack_from(
-                    endian + "IIQQQQQ", entry, 0
-                )
-                if p_type == 1:
-                    print(
-                        f"    PT_LOAD[{idx}] flags=0x{p_flags:x} off=0x{p_offset:x} "
-                        f"vaddr=0x{p_vaddr:x} filesz=0x{p_filesz:x} memsz=0x{p_memsz:x}"
-                    )
-
-
-def compile_userland_programs():
-    programs_dir = os.path.abspath("programs")
-    if not os.path.exists(programs_dir):
-        print("[Build Info] 'programs/' directory not found. Skipping userland compilation.")
-        return [], []
-
-    linker_script = os.path.abspath("linkers/apps_elf.ld")
-    if not os.path.isfile(linker_script):
-        print(f"Error: Userland linker script not found at {linker_script}")
-        sys.exit(1)
-
-    clang_path = find_clang()
-    clangxx_path = shutil.which("clang++") or "clang++"
-    nasm_path = shutil.which("nasm") or "nasm"
-    lld_path = shutil.which("ld.lld") or "ld.lld"
-
-    target_triples = {
-        "x86_64": "x86_64-elf",
-        "aarch64": "aarch64-elf",
-        "riscv64": "riscv64-elf",
-        "loongarch64": "loongarch64-elf"
-    }
-    target_triple = target_triples.get(architecture, f"{architecture}-elf")
-
-    lld_emulations = {
-        "x86_64": "elf_x86_64",
-        "aarch64": "aarch64elf",
-        "riscv64": "elf64lriscv",
-        "loongarch64": "elf64loongarch"
-    }
-    lld_emulation = lld_emulations.get(architecture)
-    libc_obj = None
-
-    def get_c_flags(compiler, include_dir=None, allow_sse=False, gc_sections=False):
-        cmd = [
-            compiler,
-            f"--target={target_triple}",
-            "-ffreestanding",
-            "-fno-pie",
-            "-fno-stack-protector",
-            "-fno-builtin",
-            "-Wno-switch"
-        ]
-        if include_dir:
-            include_dirs = include_dir if isinstance(include_dir, (list, tuple)) else [include_dir]
-            cmd.extend(f"-I{directory}" for directory in include_dirs)
-        if gc_sections:
-            cmd.extend(["-ffunction-sections", "-fdata-sections"])
-        if architecture == "x86_64":
-            cmd.extend(["-mno-red-zone", "-m64"])
-            if not allow_sse:
-                cmd.extend([
-                    "-mno-sse",
-                    "-mno-sse2",
-                    "-mno-mmx",
-                    "-mno-avx"
-                ])
-        return cmd
-
-    def make_lld_cmd(elf_path, obj_list, gc_sections=False):
-        cmd = [
-            lld_path,
-            "-nostdlib",
-            "-static",
-            "-T", linker_script,
-            "-o", elf_path
-        ]
-        if lld_emulation:
-            cmd.extend(["-m", lld_emulation])
-        if gc_sections:
-            cmd.append("--gc-sections")
-        cmd.extend(obj_list)
-        if libc_obj:
-            cmd.append(libc_obj)
-        return cmd
-
-    def collect_sources(dir_path):
-        found = []
-        for root, dirs, files in os.walk(dir_path):
-            dirs[:] = [d for d in sorted(dirs) if not d.startswith("bin-")]
-            for f in sorted(files):
-                if f.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
-                    found.append(os.path.join(root, f))
-        return found
-
-    def compile_source_list(sources, base_dir, out_root, include_dir=None,
-                            allow_sse=False, gc_sections=False):
-        objs = []
-        for src in sources:
-            rel = os.path.relpath(src, base_dir)
-            obj_p = os.path.join(out_root, rel.replace(os.path.sep, "_") + ".o")
-            os.makedirs(os.path.dirname(obj_p), exist_ok=True)
-
-            if src.endswith(".asm"):
-                if architecture != "x86_64":
-                    print("Error: .asm programs require x86_64 architecture for NASM.")
-                    sys.exit(1)
-                c_cmd = [nasm_path, "-felf64", src, "-o", obj_p]
-            elif src.endswith((".cpp", ".cc")):
-                c_cmd = get_c_flags(clangxx_path, include_dir, allow_sse=allow_sse,
-                                    gc_sections=gc_sections) + ["-c", src, "-o", obj_p]
-            else:
-                c_cmd = get_c_flags(clang_path, include_dir, allow_sse=allow_sse,
-                                    gc_sections=gc_sections) + ["-c", src, "-o", obj_p]
-
-            run_command(c_cmd)
-            objs.append(obj_p)
-        return objs
-
-    user_binaries = []
-    system_binaries = []
-
-    out_dir = os.path.abspath(f"programs/bin-{architecture}")
-    replace_build_directory(out_dir)
-    sys_out_dir = os.path.join(out_dir, "system")
-    os.makedirs(out_dir, exist_ok=True)
-    os.makedirs(sys_out_dir, exist_ok=True)
-
-    libc_src = os.path.abspath(os.path.join("dogec", "stdlib.c"))
-    libc_obj = os.path.join(out_dir, "libc.o")
-    run_command(
-        get_c_flags(clang_path, include_dir=os.path.abspath("dogec"))
-        + ["-c", libc_src, "-o", libc_obj]
-    )
-
-    print(f"[BUILD] Compiling userland and system programs using {lld_path} and {linker_script}...")
-
-    def compile_items_in(source_base, destination_dir, target_list, is_system_folder=False):
-        if not os.path.exists(source_base):
-            return
-
-        cc_dir = os.path.join(source_base, "cc")
-        standalone_cc = os.path.join(source_base, "cc.c")
-        if os.path.isdir(cc_dir) or os.path.isfile(standalone_cc):
-            cc_sources = []
-            if os.path.isfile(standalone_cc):
-                cc_sources.append(standalone_cc)
-            if os.path.isdir(cc_dir):
-                for s in collect_sources(cc_dir):
-                    if os.path.abspath(s) not in [os.path.abspath(x) for x in cc_sources]:
-                        cc_sources.append(s)
-
-            if cc_sources:
-                inc_dir = cc_dir if os.path.isdir(cc_dir) else source_base
-                cc_out = os.path.join(destination_dir, "cc_objs")
-                os.makedirs(cc_out, exist_ok=True)
-                cc_objs = compile_source_list(
-                    cc_sources, source_base, cc_out, include_dir=inc_dir, allow_sse=True
-                )
-                elf_path = os.path.join(destination_dir, "cc")
-                run_command(make_lld_cmd(elf_path, cc_objs))
-                inspect_and_stamp_elf(elf_path)
-                target_list.append(elf_path)
-                print("[SUCCESS] Compiled package: cc")
-
-        for item in sorted(os.listdir(source_base)):
-            item_path = os.path.join(source_base, item)
-            if item.startswith("bin-") or item == "cc" or item == "cc.c" or (not is_system_folder and item == "system"):
-                continue
-
-            if os.path.isfile(item_path) and item.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
-                prog_name, _ = os.path.splitext(item)
-                obj_path = os.path.join(destination_dir, f"{prog_name}.o")
-                elf_path = os.path.join(destination_dir, prog_name)
-
-                is_cpp = item.endswith((".cpp", ".cc"))
-                is_asm = item.endswith(".asm")
-
-                if is_asm:
-                    if architecture != "x86_64":
-                        print("Error: .asm programs require x86_64 architecture for NASM.")
-                        sys.exit(1)
-                    run_command([nasm_path, "-felf64", item_path, "-o", obj_path])
-                else:
-                    compiler = clangxx_path if is_cpp else clang_path
-                    compile_cmd = get_c_flags(compiler) + ["-c", item_path, "-o", obj_path]
-                    run_command(compile_cmd)
-
-                link_cmd = make_lld_cmd(elf_path, [obj_path])
-                run_command(link_cmd)
-                inspect_and_stamp_elf(elf_path)
-                target_list.append(elf_path)
-                print(f"[SUCCESS] Compiled program: {prog_name}")
-
-            elif os.path.isdir(item_path):
-                prog_name = item
-                sub_sources = collect_sources(item_path)
-                if not sub_sources:
-                    continue
-
-                sub_out_dir = os.path.join(destination_dir, prog_name)
-                os.makedirs(sub_out_dir, exist_ok=True)
-                gc_sections = prog_name == "download"
-                include_dirs = [item_path]
-                if gc_sections:
-                    include_dirs.extend([
-                        os.path.abspath("dogec"),
-                        os.path.join(item_path, "mbedtls", "include"),
-                        os.path.join(item_path, "mbedtls", "library"),
-                    ])
-                obj_files = compile_source_list(
-                    sub_sources, item_path, sub_out_dir,
-                    include_dir=include_dirs, gc_sections=gc_sections
-                )
-
-                elf_path = os.path.join(destination_dir, prog_name)
-                link_cmd = make_lld_cmd(elf_path, obj_files,
-                                        gc_sections=gc_sections)
-
-                run_command(link_cmd)
-                inspect_and_stamp_elf(elf_path)
-                target_list.append(elf_path)
-                print(f"[SUCCESS] Compiled package: {prog_name}")
-
-    compile_items_in(programs_dir, out_dir, user_binaries, is_system_folder=False)
-
-    sys_dir = os.path.join(programs_dir, "system")
-    compile_items_in(sys_dir, sys_out_dir, system_binaries, is_system_folder=True)
-
-    return user_binaries, system_binaries
-
-
-def cleanup_kernel_elf():
-    if os.path.exists("kernel.elf"):
-        os.remove("kernel.elf")
-
-
-def replace_build_directory(path):
-    if not os.path.lexists(path):
-        os.makedirs(path)
-        return
-
-    try:
-        shutil.rmtree(path)
-    except (PermissionError, OSError):
-        replacement = f"{path}.root-owned-{os.getpid()}"
-        os.rename(path, replacement)
-        os.makedirs(path)
-
-
-def exfat_name_hash(name):
-    name = name.upper()
-    checksum = 0
-    for byte in name.encode("utf-16le")[::2]:
-        checksum = ((checksum & 1) * 0x8000 + (checksum >> 1) + byte) & 0xffff
-    return checksum
-
-
-def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
-                             include_cc_test, architecture):
-    run_command(["mkfs.exfat", "-n", "WINDOGEOS", partition_path],
-                env=os.environ.copy())
-
-    image = bytearray(open(partition_path, "rb").read())
-    sector_size = 1 << image[108]
-    sectors_per_cluster = 1 << image[109]
-    cluster_size = sector_size * sectors_per_cluster
-    fat_offset = struct.unpack_from("<I", image, 80)[0] * sector_size
-    heap_offset = struct.unpack_from("<I", image, 88)[0] * sector_size
-    cluster_count = struct.unpack_from("<I", image, 92)[0]
-    root_cluster = struct.unpack_from("<I", image, 96)[0]
-
-    def cluster_offset(cluster):
-        return heap_offset + (cluster - 2) * cluster_size
-
-    def read_cluster(cluster):
-        start = cluster_offset(cluster)
-        return image[start:start + cluster_size]
-
-    def write_cluster(cluster, data):
-        start = cluster_offset(cluster)
-        image[start:start + len(data)] = data
-
-    def find_free_cluster():
-        root_data = read_cluster(root_cluster)
-        bitmap_cluster = None
-        for offset in range(0, cluster_size, 32):
-            entry_type = root_data[offset]
-            if entry_type == 0x81:
-                bitmap_cluster = struct.unpack_from("<I", root_data, offset + 20)[0]
-                break
-        if bitmap_cluster is None:
-            raise RuntimeError("exFAT allocation bitmap not found")
-
-        bitmap_size = ((cluster_count + 7) // 8)
-        bitmap = bytearray()
-        current = bitmap_cluster
-        while len(bitmap) < bitmap_size:
-            chunk = read_cluster(current)
-            bitmap.extend(chunk[:min(len(chunk), bitmap_size - len(bitmap))])
-            current = struct.unpack_from("<I", image,
-                                         fat_offset + current * 4)[0]
-
-        for cluster_index in range(cluster_count):
-            byte_index = cluster_index // 8
-            bit_index = cluster_index % 8
-            if not (bitmap[byte_index] & (1 << bit_index)):
-                bitmap[byte_index] |= 1 << bit_index
-                remaining = bitmap_size
-                current = bitmap_cluster
-                while remaining:
-                    chunk = bytearray(read_cluster(current))
-                    count = min(cluster_size, remaining)
-                    chunk[:count] = bitmap[len(bitmap) - remaining:
-                                           len(bitmap) - remaining + count]
-                    write_cluster(current, chunk)
-                    remaining -= count
-                    current = struct.unpack_from("<I", image,
-                                                 fat_offset + current * 4)[0]
-                return cluster_index + 2
-        raise RuntimeError("exFAT partition has no free clusters")
-
-    def add_entry(directory_cluster, entries, size_hint=0):
-        if len(entries) % 32 != 0:
-            raise ValueError("exFAT directory entries must be a multiple of 32 bytes")
-
-        slots_needed = len(entries) // 32
-        current = directory_cluster
-        prev_cluster = None
-
-        while True:
-            if current < 2 or current >= 0xFFFFFFF7:
-                raise RuntimeError(f"Invalid exFAT directory cluster {current:#x}")
-
-            data = bytearray(read_cluster(current))
-            run_start = None
-            run_slots = 0
-
-            for slot_idx in range(cluster_size // 32):
-                offset = slot_idx * 32
-                if data[offset] in (0x00, 0x05):
-                    if run_start is None:
-                        run_start = offset
-                    run_slots += 1
-                    if run_slots == slots_needed:
-                        data[run_start:run_start + len(entries)] = entries
-                        write_cluster(current, data)
-                        return
-                else:
-                    run_start = None
-                    run_slots = 0
-
-            next_cluster = struct.unpack_from("<I", image, fat_offset + current * 4)[0]
-            if next_cluster >= 0xFFFFFFF7:
-                prev_cluster = current
-                break
-            current = next_cluster
-
-        new_cluster = find_free_cluster()
-        write_cluster(new_cluster, bytearray(cluster_size))
-        struct.pack_into("<I", image, fat_offset + prev_cluster * 4, new_cluster)
-        struct.pack_into("<I", image, fat_offset + new_cluster * 4, 0xFFFFFFFF)
-
-        new_data = bytearray(read_cluster(new_cluster))
-        new_data[0:len(entries)] = entries
-        write_cluster(new_cluster, new_data)
-
-    def add_directory(directory_cluster, name):
-        name_utf16 = name.encode("utf-16le")
-        name_length = len(name_utf16) // 2
-        cluster = find_free_cluster()
-        write_cluster(cluster, bytearray(cluster_size))
-        struct.pack_into("<I", image, fat_offset + cluster * 4, 0xffffffff)
-
-        entries = bytearray(4 * 32)
-        entries[0] = 0x85
-        entries[1] = 2
-        entries[2:4] = b"\0\0"
-        struct.pack_into("<H", entries, 4, 0x0010)
-        entries[32] = 0xc0
-        entries[33] = 0x03
-        entries[34] = 0
-        entries[35] = name_length
-        struct.pack_into("<H", entries, 36, exfat_name_hash(name))
-        struct.pack_into("<Q", entries, 40, cluster_size)
-        struct.pack_into("<I", entries, 52, cluster)
-        struct.pack_into("<Q", entries, 56, cluster_size)
-        entries[64] = 0xc1
-        entries[65] = 0x00
-        for index, code_unit in enumerate(name_utf16[:30]):
-            pass
-        name_units = name.encode("utf-16le")
-        for index in range(0, min(len(name_units), 30), 2):
-            code = struct.unpack_from("<H", name_units, index)[0]
-            struct.pack_into("<H", entries, 66 + index, code)
-        add_entry(directory_cluster, entries)
-        return cluster
-
-    def add_file(directory_cluster, name, source):
-        data = open(source, "rb").read()
-        cluster_count_needed = (len(data) + cluster_size - 1) // cluster_size
-        if cluster_count_needed == 0:
-            cluster_count_needed = 1
-        first_cluster = find_free_cluster()
-        cluster = first_cluster
-        for index in range(cluster_count_needed):
-            chunk = data[index * cluster_size:(index + 1) * cluster_size]
-            write_cluster(cluster, chunk + b"\0" * (cluster_size - len(chunk)))
-            struct.pack_into("<I", image, fat_offset + cluster * 4,
-                             0xffffffff)
-            if index + 1 < cluster_count_needed:
-                next_cluster = find_free_cluster()
-                struct.pack_into("<I", image, fat_offset + cluster * 4,
-                                 next_cluster)
-                cluster = next_cluster
-
-        name_units = name.encode("utf-16le")
-        name_length = len(name_units) // 2
-        entries_needed = 3
-        entries = bytearray(entries_needed * 32)
-        entries[0] = 0x85
-        entries[1] = entries_needed - 1
-        struct.pack_into("<H", entries, 4, 0x0020)
-        entries[32] = 0xc0
-        entries[33] = 0x03
-        entries[35] = name_length
-        struct.pack_into("<H", entries, 36, exfat_name_hash(name))
-        struct.pack_into("<Q", entries, 40, len(data))
-        struct.pack_into("<I", entries, 52, first_cluster)
-        struct.pack_into("<Q", entries, 56, len(data))
-        entries[64] = 0xc1
-        entries[65] = 0x00
-        for index in range(0, min(len(name_units), 30), 2):
-            code = struct.unpack_from("<H", name_units, index)[0]
-            struct.pack_into("<H", entries, 66 + index, code)
-        add_entry(directory_cluster, entries)
-
-    directories = {
-        "programs": add_directory(root_cluster, "programs"),
-        "system": add_directory(root_cluster, "system"),
-        "users": add_directory(root_cluster, "users"),
-    }
-    directories["include"] = add_directory(directories["programs"], "include")
-    directories["libc"] = add_directory(directories["programs"], "libc")
-
-    if include_cc_test:
-        add_file(directories["users"], "cc-smoke.c", "tests/cc-smoke.c")
-
-    for bin_path in user_binaries:
-        if os.path.isfile(bin_path):
-            program_name = os.path.basename(bin_path)
-            if program_name in PACKAGED_PROGRAMS:
-                add_file(directories["programs"], f"{program_name}.pkg", bin_path)
-            else:
-                add_file(directories["programs"], program_name, bin_path)
-    for bin_path in system_binaries:
-        if os.path.isfile(bin_path):
-            add_file(directories["system"], os.path.basename(bin_path), bin_path)
-    for header in sorted(os.listdir("dogec")):
-        if header.endswith(".h"):
-            add_file(directories["include"], header, os.path.join("dogec", header))
-
-    libc_obj = os.path.abspath(os.path.join("programs", f"bin-{architecture}", "libc.o"))
-    if os.path.isfile(libc_obj):
-        add_file(directories["libc"], "libc.o", libc_obj)
-    add_file(directories["libc"], "libc.c", os.path.join("dogec", "stdlib.c"))
-
-    with open(partition_path, "wb") as partition_file:
-        partition_file.write(image)
-#!/usr/bin/env python3
-
-import argparse
 import curses
 import os
 import sys
@@ -854,6 +41,11 @@ USERLAND_PROGRAMS = (
     "sysinfo",
     "test",
     "vi",
+)
+
+SYSTEM_PROGRAMS = (
+    "dogeshell",
+    "settings",
 )
 
 DEFAULT_PACKAGED_PROGRAMS = ("vi", "spreadsheet", "archive")
@@ -924,9 +116,32 @@ def discover_program_names():
     return names
 
 
+def discover_system_program_names():
+    names = list(SYSTEM_PROGRAMS)
+    seen = set(names)
+    sys_dir = os.path.abspath(os.path.join("programs", "system"))
+    if os.path.isdir(sys_dir):
+        for item in sorted(os.listdir(sys_dir)):
+            if item.startswith("bin-"):
+                continue
+            item_path = os.path.join(sys_dir, item)
+            if os.path.isfile(item_path) and item.endswith((".c", ".cpp", ".cc", ".s", ".S", ".asm")):
+                prog_name, _ = os.path.splitext(item)
+            elif os.path.isdir(item_path):
+                prog_name = item
+            else:
+                continue
+            if prog_name not in seen:
+                names.append(prog_name)
+                seen.add(prog_name)
+    return names
+
+
 def should_include_program(prog_name, is_system_folder=False):
     if prog_name in EXCLUDE_PROGRAMS:
         return False
+    if is_system_folder:
+        return True
     if KEEP_PROGRAMS is not None:
         return prog_name in KEEP_PROGRAMS
     return True
@@ -1457,7 +672,7 @@ def compile_userland_programs():
                 run_command(link_cmd)
                 inspect_and_stamp_elf(elf_path)
                 target_list.append(elf_path)
-                print(f"[SUCCESS] Compiled program: {prog_name}")
+                print(f"[SUCCESS] Compiled {'system ' if is_system_folder else ''}program: {prog_name}")
 
             elif os.path.isdir(item_path):
                 prog_name = item
@@ -1491,11 +706,12 @@ def compile_userland_programs():
                 run_command(link_cmd)
                 inspect_and_stamp_elf(elf_path)
                 target_list.append(elf_path)
-                print(f"[SUCCESS] Compiled package: {prog_name}")
+                print(f"[SUCCESS] Compiled {'system ' if is_system_folder else ''}package: {prog_name}")
 
     compile_items_in(programs_dir, out_dir, user_binaries, is_system_folder=False)
 
     sys_dir = os.path.join(programs_dir, "system")
+    print(f"[BUILD] Compiling system programs from {sys_dir} -> {sys_out_dir}...")
     compile_items_in(sys_dir, sys_out_dir, system_binaries, is_system_folder=True)
 
     return user_binaries, system_binaries
@@ -2028,9 +1244,9 @@ def execute_qemu_hdd(test_commands=None, expected_output=None,
                 os.remove(path)
 
 
-def _initial_program_modes():
+def _initial_program_modes(user_names, sys_names):
     modes = {}
-    for name in discover_program_names():
+    for name in user_names:
         if name in EXCLUDE_PROGRAMS:
             modes[name] = "skip"
         elif KEEP_PROGRAMS is not None and name not in KEEP_PROGRAMS:
@@ -2039,74 +1255,100 @@ def _initial_program_modes():
             modes[name] = "pkg"
         else:
             modes[name] = "keep"
+    for name in sys_names:
+        modes[name] = "skip" if name in EXCLUDE_PROGRAMS else "keep"
     return modes
 
 
-def _cycle_mode(mode):
-    order = ("keep", "pkg", "skip")
+def _cycle_mode(mode, allow_pkg=True):
+    order = ("keep", "pkg", "skip") if allow_pkg else ("keep", "skip")
     return order[(order.index(mode) + 1) % len(order)]
 
 
-def _finalize_menu_selection(prog_names, modes, no_default_pkgs, include_cc_test):
+def _finalize_menu_selection(user_names, sys_names, modes, no_default_pkgs, include_cc_test):
     global KEEP_PROGRAMS, EXCLUDE_PROGRAMS, PACKAGED_PROGRAMS
 
-    kept = {name for name in prog_names if modes[name] in ("keep", "pkg")}
-    excluded = {name for name in prog_names if modes[name] == "skip"}
-    pkgs = {name for name in prog_names if modes[name] == "pkg"}
+    kept_user = {name for name in user_names if modes[name] in ("keep", "pkg")}
+    excluded_user = {name for name in user_names if modes[name] == "skip"}
+    excluded_sys = {name for name in sys_names if modes[name] == "skip"}
+    pkgs = {name for name in user_names if modes[name] == "pkg"}
 
-    KEEP_PROGRAMS = kept if excluded else None
-    EXCLUDE_PROGRAMS = excluded
+    KEEP_PROGRAMS = kept_user if excluded_user else None
+    EXCLUDE_PROGRAMS = excluded_user | excluded_sys
     PACKAGED_PROGRAMS = pkgs
     return no_default_pkgs, include_cc_test
 
 
-def _run_text_menu(prog_names, modes, no_default_pkgs, include_cc_test):
+def _run_text_menu(user_names, sys_names, modes, no_default_pkgs, include_cc_test):
     print("\n=== WindogeOS Menuconfig (Text Mode) ===")
-    print("Modes: [K] Keep (/programs/<name>)  [P] Package (/programs/<name>.pkg)  [S] Skip")
+    print("Userland modes: [K] Keep  [P] Package (.pkg)  [ ] Skip | System modes: [K] Keep  [ ] Skip")
+    all_entries = [("user", n) for n in user_names] + [("sys", n) for n in sys_names]
     while True:
-        print("\nOptions:")
-        for idx, name in enumerate(prog_names, start=1):
+        print("\n--- Userland Programs ---")
+        for idx, name in enumerate(user_names, start=1):
             m = modes[name]
             badge = "[K]" if m == "keep" else ("[P]" if m == "pkg" else "[ ]")
             print(f"  {idx:2d}. {badge} {name:<14} ({m})")
+        print("\n--- System Programs ---")
+        for offset, name in enumerate(sys_names, start=len(user_names) + 1):
+            m = modes[name]
+            badge = "[K]" if m == "keep" else "[ ]"
+            print(f"  {offset:2d}. {badge} {name:<14} ({m})")
+        print("\n--- Build Options ---")
         print(f"   d. [{'X' if no_default_pkgs else ' '}] --no-default-packages")
         print(f"   t. [{'X' if include_cc_test else ' '}] --include-cc-test")
-        print("   a. Keep all   n. Skip all   w. Save & Build   q. Quit")
+        print("   a. Keep all   n. Skip userland   w. Save & Build   q. Quit")
 
-        choice = input("\nSelect number to cycle mode, or letter command: ").strip().lower()
+        choice = input("\nSelect number to toggle/cycle, or letter command: ").strip().lower()
         if choice == "q":
             return None
         if choice == "w":
-            return _finalize_menu_selection(prog_names, modes, no_default_pkgs, include_cc_test)
+            return _finalize_menu_selection(user_names, sys_names, modes, no_default_pkgs, include_cc_test)
         if choice == "d":
             no_default_pkgs = not no_default_pkgs
         elif choice == "t":
             include_cc_test = not include_cc_test
         elif choice == "a":
-            for name in prog_names:
+            for name in user_names:
                 modes[name] = "pkg" if name in PACKAGED_PROGRAMS else "keep"
+            for name in sys_names:
+                modes[name] = "keep"
         elif choice == "n":
-            for name in prog_names:
+            for name in user_names:
                 modes[name] = "skip"
         elif choice.isdigit():
             idx = int(choice) - 1
-            if 0 <= idx < len(prog_names):
-                name = prog_names[idx]
-                modes[name] = _cycle_mode(modes[name])
+            if 0 <= idx < len(all_entries):
+                kind, name = all_entries[idx]
+                modes[name] = _cycle_mode(modes[name], allow_pkg=(kind == "user"))
 
 
 def run_menuconfig(initial_no_default_pkgs=False, initial_include_cc_test=False):
-    prog_names = discover_program_names()
-    modes = _initial_program_modes()
+    user_names = discover_program_names()
+    sys_names = discover_system_program_names()
+    modes = _initial_program_modes(user_names, sys_names)
 
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        return _run_text_menu(prog_names, modes, initial_no_default_pkgs, initial_include_cc_test)
+        return _run_text_menu(user_names, sys_names, modes, initial_no_default_pkgs, initial_include_cc_test)
 
     state = {
         "no_default_pkgs": bool(initial_no_default_pkgs),
         "include_cc_test": bool(initial_include_cc_test),
         "saved": False,
     }
+
+    rows = []
+    rows.append(("header", "USERLAND PROGRAMS (/programs)"))
+    for name in user_names:
+        rows.append(("user", name))
+    rows.append(("header", "SYSTEM PROGRAMS (/system)"))
+    for name in sys_names:
+        rows.append(("sys", name))
+    rows.append(("header", "BUILD OPTIONS"))
+    rows.append(("opt_no_default_pkgs", "no-default-packages"))
+    rows.append(("opt_cc_test", "include-cc-test"))
+
+    selectable_indices = [i for i, r in enumerate(rows) if r[0] != "header"]
 
     def curses_ui(stdscr):
         curses.curs_set(0)
@@ -2121,42 +1363,45 @@ def run_menuconfig(initial_no_default_pkgs=False, initial_include_cc_test=False)
         except curses.error:
             pass
 
-        total_rows = len(prog_names) + 2  # programs + 2 boolean flags
-        cursor = 0
+        sel_pos = 0
         scroll = 0
 
         while True:
             stdscr.erase()
             height, width = stdscr.getmaxyx()
+            cursor_row = selectable_indices[sel_pos]
 
             header = f" WindogeOS Menuconfig ({architecture} / {firmware_mode}) "
             stdscr.addnstr(0, 0, header.ljust(max(1, width - 1)), width - 1, curses.A_REVERSE)
-            help_line = "Up/Down: Move | Space/Enter: Cycle [K]eep/[P]kg/[ ]Skip | A: Keep All | N: Skip All | S: Save & Build | Q: Quit"
+            help_line = "Up/Down: Move | Space/Enter: Toggle/Cycle | A: Keep All | N: Skip Userland | S: Save & Build | Q: Quit"
             stdscr.addnstr(1, 0, help_line, width - 1)
             stdscr.hline(2, 0, "-", max(1, width - 1))
 
             list_top = 3
             list_height = max(1, height - 6)
-            if cursor < scroll:
-                scroll = cursor
-            elif cursor >= scroll + list_height:
-                scroll = cursor - list_height + 1
+            if cursor_row < scroll:
+                scroll = cursor_row
+            elif cursor_row >= scroll + list_height:
+                scroll = cursor_row - list_height + 1
 
-            for row_idx in range(scroll, min(total_rows, scroll + list_height)):
+            for row_idx in range(scroll, min(len(rows), scroll + list_height)):
                 screen_y = list_top + (row_idx - scroll)
-                is_selected = (row_idx == cursor)
+                kind, payload = rows[row_idx]
+                is_selected = (row_idx == cursor_row)
                 attr = curses.color_pair(1) | curses.A_BOLD if is_selected else curses.A_NORMAL
 
-                if row_idx < len(prog_names):
-                    name = prog_names[row_idx]
+                if kind == "header":
+                    stdscr.addnstr(screen_y, 0, f" --- {payload} ---", width - 1, curses.A_BOLD)
+                elif kind in ("user", "sys"):
+                    name = payload
                     m = modes[name]
                     if m == "keep":
                         tag = "[K]"
-                        desc = "Keep binary (/programs/<name>)"
+                        desc = f"Keep in {'/system' if kind == 'sys' else '/programs'}/{name}"
                         c_attr = curses.color_pair(2) if not is_selected else attr
                     elif m == "pkg":
                         tag = "[P]"
-                        desc = "Package as .pkg (/programs/<name>.pkg)"
+                        desc = f"Package as /programs/{name}.pkg"
                         c_attr = curses.color_pair(3) if not is_selected else attr
                     else:
                         tag = "[ ]"
@@ -2165,18 +1410,18 @@ def run_menuconfig(initial_no_default_pkgs=False, initial_include_cc_test=False)
 
                     line = f" {tag} {name:<14} {desc}"
                     stdscr.addnstr(screen_y, 0, line.ljust(max(1, width - 1)), width - 1, c_attr)
-                elif row_idx == len(prog_names):
+                elif kind == "opt_no_default_pkgs":
                     chk = "[X]" if state["no_default_pkgs"] else "[ ]"
-                    line = f" {chk} {'no-default-packages':<14} Do not auto-package vi, spreadsheet, archive"
+                    line = f" {chk} {'no-default-pkgs':<14} Do not auto-package vi, spreadsheet, archive"
                     stdscr.addnstr(screen_y, 0, line.ljust(max(1, width - 1)), width - 1, attr)
-                else:
+                elif kind == "opt_cc_test":
                     chk = "[X]" if state["include_cc_test"] else "[ ]"
                     line = f" {chk} {'include-cc-test':<14} Include tests/cc-smoke.c in /users/"
                     stdscr.addnstr(screen_y, 0, line.ljust(max(1, width - 1)), width - 1, attr)
 
-            kept_cnt = sum(1 for n in prog_names if modes[n] == "keep")
-            pkg_cnt = sum(1 for n in prog_names if modes[n] == "pkg")
-            skip_cnt = sum(1 for n in prog_names if modes[n] == "skip")
+            kept_cnt = sum(1 for n in user_names + sys_names if modes[n] == "keep")
+            pkg_cnt = sum(1 for n in user_names if modes[n] == "pkg")
+            skip_cnt = sum(1 for n in user_names + sys_names if modes[n] == "skip")
             status_line = f" Keep: {kept_cnt} | Pkg (.pkg): {pkg_cnt} | Skip: {skip_cnt} "
             stdscr.hline(max(3, height - 2), 0, "-", max(1, width - 1))
             stdscr.addnstr(max(4, height - 1), 0, status_line, width - 1, curses.A_BOLD)
@@ -2191,33 +1436,35 @@ def run_menuconfig(initial_no_default_pkgs=False, initial_include_cc_test=False)
                 state["saved"] = True
                 return
             if key in (curses.KEY_UP, ord("k")):
-                cursor = (cursor - 1) % total_rows
+                sel_pos = (sel_pos - 1) % len(selectable_indices)
             elif key in (curses.KEY_DOWN, ord("j")):
-                cursor = (cursor + 1) % total_rows
+                sel_pos = (sel_pos + 1) % len(selectable_indices)
             elif key in (ord(" "), 10, 13, curses.KEY_ENTER):
-                if cursor < len(prog_names):
-                    name = prog_names[cursor]
-                    modes[name] = _cycle_mode(modes[name])
-                elif cursor == len(prog_names):
+                kind, payload = rows[cursor_row]
+                if kind in ("user", "sys"):
+                    modes[payload] = _cycle_mode(modes[payload], allow_pkg=(kind == "user"))
+                elif kind == "opt_no_default_pkgs":
                     state["no_default_pkgs"] = not state["no_default_pkgs"]
-                else:
+                elif kind == "opt_cc_test":
                     state["include_cc_test"] = not state["include_cc_test"]
             elif key in (ord("a"), ord("A")):
-                for name in prog_names:
+                for name in user_names:
                     modes[name] = "pkg" if name in PACKAGED_PROGRAMS else "keep"
+                for name in sys_names:
+                    modes[name] = "keep"
             elif key in (ord("n"), ord("N")):
-                for name in prog_names:
+                for name in user_names:
                     modes[name] = "skip"
 
     try:
         curses.wrapper(curses_ui)
     except curses.error:
-        return _run_text_menu(prog_names, modes, initial_no_default_pkgs, initial_include_cc_test)
+        return _run_text_menu(user_names, sys_names, modes, initial_no_default_pkgs, initial_include_cc_test)
 
     if not state["saved"]:
         return None
     return _finalize_menu_selection(
-        prog_names, modes, state["no_default_pkgs"], state["include_cc_test"]
+        user_names, sys_names, modes, state["no_default_pkgs"], state["include_cc_test"]
     )
 
 
@@ -2232,7 +1479,7 @@ def add_filter_arguments(target_parser):
         action="append",
         default=[],
         metavar="PROG[,PROG...]",
-        help="Only keep/compile the specified program names (repeatable or comma-separated)."
+        help="Only keep/compile the specified userland program names (repeatable or comma-separated)."
     )
     target_parser.add_argument(
         "--exclude",
@@ -2343,6 +1590,7 @@ def main(argv=None):
         print(f"Kernel: {'present' if os.path.isfile(kernel_path) else 'missing'}")
         print(f"Disk image: {'present' if os.path.isfile(image_path) else 'missing'} "
               f"({image_path})")
+        print(f"System programs: {discover_system_program_names()}")
         print(f"Keep filter: {sorted(KEEP_PROGRAMS) if KEEP_PROGRAMS is not None else 'ALL'}")
         print(f"Exclude filter: {sorted(EXCLUDE_PROGRAMS) if EXCLUDE_PROGRAMS else 'NONE'}")
         print(f"Packages (.pkg): {sorted(PACKAGED_PROGRAMS) if PACKAGED_PROGRAMS else 'NONE'}")
