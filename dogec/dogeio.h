@@ -67,7 +67,7 @@ static inline int clear(void) {
 static inline _Noreturn void doge_exit(void) {
     root_doge(DOGE_EXIT);
     for (;;) {
-        __asm__ volatile ("hlt");
+        __asm__ volatile ("pause");
     }
 }
 

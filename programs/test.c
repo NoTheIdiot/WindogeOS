@@ -283,4 +283,5 @@ __attribute__((noreturn, used)) void _start(int argc, char **argv) {
     }
 
     doge_exit();
+    while (1) asm volatile ("pause");
 }

@@ -63,6 +63,7 @@ typedef struct {
 } task_t;
 
 typedef struct {
+    uint64_t cr3;
     uint64_t vaddr;
     uint64_t phys;
     uint8_t  data[PAGE_SIZE];
@@ -125,13 +126,20 @@ static int add_overflow_u64(uint64_t a, uint64_t b, uint64_t* out) {
     return 0;
 }
 
+static uintptr_t alloc_scratch_slot_va(size_t offset_pages) {
+    return (uintptr_t)(ELF_SCRATCH_VBASE + ((g_current_scratch_pages + offset_pages) * PAGE_SIZE));
+}
+
 static void backup_range(uint64_t start, uint64_t end) {
-    uintptr_t tmp_va = ELF_SCRATCH_VBASE + ((g_current_scratch_pages + 16ULL) * PAGE_SIZE);
+    uint64_t active_cr3 = elf_read_cr3();
+    uintptr_t tmp_va = alloc_scratch_slot_va(16ULL);
 
     for (uint64_t vaddr = start; vaddr < end; vaddr += PAGE_SIZE) {
         if (g_saved_page_count >= MAX_SAVED_PAGES) {
-            sprintf("\033[33m[ELF WARN]\033[0m backup page limit (%d) reached at 0x%llx\n",
-                    MAX_SAVED_PAGES, (unsigned long long)vaddr);
+            sprintf("\033[33m[ELF WARN]\033[0m backup page limit (%d) reached at va=0x%llx cr3=0x%llx\n",
+                    MAX_SAVED_PAGES,
+                    (unsigned long long)vaddr,
+                    (unsigned long long)active_cr3);
             break;
         }
 
@@ -141,73 +149,127 @@ static void backup_range(uint64_t start, uint64_t end) {
             continue;
         }
 
-        sprintf("\033[33m[ELF WARN]\033[0m backing up active page va=0x%llx phys=0x%llx in CR3=0x%llx\n",
+        sprintf("\033[33m[ELF WARN]\033[0m backing up active page va=0x%llx phys=0x%llx in CR3=0x%llx (slot=%llu)\n",
                 (unsigned long long)vaddr,
                 (unsigned long long)phys,
-                (unsigned long long)elf_read_cr3());
+                (unsigned long long)active_cr3,
+                (unsigned long long)g_saved_page_count);
 
         saved_page_t* slot = &g_saved_pages[g_saved_page_count++];
+        slot->cr3 = active_cr3;
         slot->vaddr = vaddr;
         slot->phys = (uint64_t)phys;
 
-        if (map_page(tmp_va, phys, PAGE_PRESENT | PAGE_WRITABLE)) {
+        if (map_page(tmp_va, phys, PAGE_PRESENT | PAGE_WRITABLE | PTE_NX)) {
             flush_tlb_page(tmp_va);
             copy_mem(slot->data, (const void*)tmp_va, PAGE_SIZE);
             unmap_page(tmp_va);
             flush_tlb_page(tmp_va);
         } else {
+            sprintf("\033[91m[ELF ERR]\033[0m backup_range: map_page failed for tmp_va=0x%llx\n",
+                    (unsigned long long)tmp_va);
             zero_mem(slot->data, PAGE_SIZE);
         }
     }
 }
 
 static void restore_backed_up_pages(void) {
+    uint64_t active_cr3 = elf_read_cr3();
+    size_t remaining = 0;
+
+    sprintf("\033[34m[ELF]\033[0m restore_backed_up_pages: count=%llu active_cr3=0x%llx\n",
+            (unsigned long long)g_saved_page_count,
+            (unsigned long long)active_cr3);
+
     for (size_t i = 0; i < g_saved_page_count; i++) {
         saved_page_t* slot = &g_saved_pages[i];
+        if (slot->cr3 != 0 && slot->cr3 != active_cr3) {
+            sprintf("\033[34m[ELF]\033[0m restore_backed_up_pages: keeping slot %llu (cr3=0x%llx va=0x%llx) for matching CR3\n",
+                    (unsigned long long)i,
+                    (unsigned long long)slot->cr3,
+                    (unsigned long long)slot->vaddr);
+            g_saved_pages[remaining++] = *slot;
+            continue;
+        }
+
         uintptr_t existing = unmap_page(slot->vaddr);
         flush_tlb_page(slot->vaddr);
         if (existing) {
+            sprintf("\033[34m[ELF]\033[0m restore_backed_up_pages: freeing replaced phys=0x%llx at va=0x%llx\n",
+                    (unsigned long long)existing,
+                    (unsigned long long)slot->vaddr);
             free_page(existing);
         }
 
         uint64_t flags = PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
-        if (map_page(slot->vaddr, slot->phys, flags)) {
+        if (map_page(slot->vaddr, (uintptr_t)slot->phys, flags)) {
             flush_tlb_page(slot->vaddr);
             copy_mem((void*)slot->vaddr, slot->data, PAGE_SIZE);
-        } else {
-            sprintf("\033[91m[ELF ERR]\033[0m failed to restore backed-up page at 0x%llx in CR3=0x%llx\n",
+            sprintf("\033[32m[ELF OK]\033[0m restored page va=0x%llx phys=0x%llx in CR3=0x%llx\n",
                     (unsigned long long)slot->vaddr,
-                    (unsigned long long)elf_read_cr3());
-            free_page(slot->phys);
+                    (unsigned long long)slot->phys,
+                    (unsigned long long)active_cr3);
+        } else {
+            sprintf("\033[91m[ELF ERR]\033[0m failed to restore backed-up page at 0x%llx phys=0x%llx in CR3=0x%llx\n",
+                    (unsigned long long)slot->vaddr,
+                    (unsigned long long)slot->phys,
+                    (unsigned long long)active_cr3);
+            if (slot->phys) {
+                free_page((uintptr_t)slot->phys);
+            }
         }
     }
-    g_saved_page_count = 0;
+
+    if (remaining < g_saved_page_count) {
+        zero_mem(&g_saved_pages[remaining], (g_saved_page_count - remaining) * sizeof(saved_page_t));
+    }
+    g_saved_page_count = remaining;
 }
 
-static void unmap_range(uint64_t start, uint64_t end) {
+static void unmap_range(uint64_t start, uint64_t end, const char* tag) {
+    size_t freed_count = 0;
     for (uint64_t vaddr = start; vaddr < end; vaddr += PAGE_SIZE) {
         uintptr_t phys = unmap_page(vaddr);
         flush_tlb_page(vaddr);
         if (phys) {
             free_page(phys);
+            freed_count++;
         }
     }
+    sprintf("\033[34m[UNLOAD]\033[0m %s range [0x%llx, 0x%llx) freed=%llu pages in CR3=0x%llx\n",
+            tag ? tag : "range",
+            (unsigned long long)start,
+            (unsigned long long)end,
+            (unsigned long long)freed_count,
+            (unsigned long long)elf_read_cr3());
 }
 
 void program_unload(elf_process_t* proc) {
-    if (!proc) return;
+    if (!proc) {
+        sprintf("\033[33m[UNLOAD WARN]\033[0m program_unload called with NULL proc\n");
+        return;
+    }
+
+    sprintf("\033[34m[UNLOAD]\033[0m begin proc entry=0x%llx range=[0x%llx, 0x%llx) stack_top=0x%llx cr3=0x%llx\n",
+            (unsigned long long)proc->entry,
+            (unsigned long long)proc->min_vaddr,
+            (unsigned long long)proc->max_vaddr,
+            (unsigned long long)proc->stack_top,
+            (unsigned long long)elf_read_cr3());
 
     if (proc->max_vaddr > proc->min_vaddr) {
-        unmap_range(proc->min_vaddr, proc->max_vaddr);
+        unmap_range(proc->min_vaddr, proc->max_vaddr, "segments");
     }
 
     if (proc->stack_top != 0) {
         uint64_t stack_bottom = USER_STACK_TOP - (USER_STACK_PAGES * PAGE_SIZE);
-        unmap_range(stack_bottom, USER_STACK_TOP);
+        unmap_range(stack_bottom, USER_STACK_TOP, "stack");
     }
 
     restore_backed_up_pages();
     zero_mem(proc, sizeof(elf_process_t));
+    sprintf("\033[32m[UNLOAD OK]\033[0m completed in CR3=0x%llx\n",
+            (unsigned long long)elf_read_cr3());
 }
 
 static int setup_user_stack_args(uint64_t stack_bottom,
@@ -341,14 +403,13 @@ static status program_load_internal(const uint8_t* file_buf,
         return st;
     }
 
-    if (fresh_pml4) {
-        if (g_saved_page_count > 0) {
-            sprintf("\033[33m[ELF WARN]\033[0m discarding %llu stale backed-up pages from prior CR3 for fresh PML4\n",
-                    (unsigned long long)g_saved_page_count);
-            g_saved_page_count = 0;
-        }
-    } else if (g_saved_page_count > 0) {
-        sprintf("\033[33m[ELF WARN]\033[0m restoring %llu stale backed-up pages before load\n",
+    sprintf("\033[34m[ELF]\033[0m program_load_internal: fresh_pml4=%d saved_pages=%llu cr3=0x%llx\n",
+            fresh_pml4 ? 1 : 0,
+            (unsigned long long)g_saved_page_count,
+            (unsigned long long)elf_read_cr3());
+
+    if (!fresh_pml4 && g_saved_page_count > 0) {
+        sprintf("\033[33m[ELF WARN]\033[0m restoring %llu stale backed-up pages before non-fresh load\n",
                 (unsigned long long)g_saved_page_count);
         restore_backed_up_pages();
     }
@@ -618,8 +679,8 @@ static uint64_t clone_task_pml4(void) {
         return 0;
     }
 
-    uint64_t tmp_new_va = ELF_SCRATCH_VBASE + ((g_current_scratch_pages + 32ULL) * PAGE_SIZE);
-    uint64_t tmp_old_va = tmp_new_va + PAGE_SIZE;
+    uintptr_t tmp_new_va = alloc_scratch_slot_va(32ULL);
+    uintptr_t tmp_old_va = tmp_new_va + PAGE_SIZE;
 
     if (!map_page(tmp_new_va, new_pml4_phys, PAGE_PRESENT | PAGE_WRITABLE | PTE_NX)) {
         sprintf("\033[91m[SCHED ERR]\033[0m clone_task_pml4: failed to map new PML4 scratch\n");
@@ -637,8 +698,8 @@ static uint64_t clone_task_pml4(void) {
     }
     flush_tlb_page(tmp_old_va);
 
-    uint64_t* dst_pml4 = (uint64_t*)(uintptr_t)tmp_new_va;
-    const uint64_t* src_pml4 = (const uint64_t*)(uintptr_t)tmp_old_va;
+    uint64_t* dst_pml4 = (uint64_t*)tmp_new_va;
+    const uint64_t* src_pml4 = (const uint64_t*)tmp_old_va;
 
     /* Clear user half [0..255], preserve kernel/HHDM half [256..511] */
     for (size_t idx = 0; idx < 256; idx++) {
@@ -681,6 +742,12 @@ static uint64_t alloc_task_kstack(uint64_t* out_base) {
             sprintf("\033[91m[SCHED ERR]\033[0m map_page failed for kstack at 0x%llx\n",
                     (unsigned long long)va);
             free_page(phys);
+            for (size_t j = 0; j < i; j++) {
+                uint64_t prev_va = base + (j * PAGE_SIZE);
+                uintptr_t p = unmap_page(prev_va);
+                flush_tlb_page(prev_va);
+                if (p) free_page(p);
+            }
             return 0;
         }
         zero_page_4k((void*)(uintptr_t)va);
@@ -726,11 +793,16 @@ static void reap_zombies(void) {
     for (int i = 0; i < MAX_TASKS; i++) {
         if (i == g_current_task) continue;
         if (g_tasks[i].state == TASK_ZOMBIE) {
-            sprintf("\033[34m[SCHED]\033[0m reaping zombie slot=%d pid=%u cr3=0x%llx\n",
-                    i, g_tasks[i].pid, (unsigned long long)g_tasks[i].cr3);
+            sprintf("\033[34m[SCHED]\033[0m reaping zombie slot=%d pid=%u cr3=0x%llx active_cr3=0x%llx\n",
+                    i, g_tasks[i].pid,
+                    (unsigned long long)g_tasks[i].cr3,
+                    (unsigned long long)active_cr3);
             free_task_kstack(g_tasks[i].kstack_base);
             if (g_tasks[i].cr3 != 0 && g_tasks[i].cr3 != active_cr3) {
                 destroy_pml4((uintptr_t)g_tasks[i].cr3);
+            } else if (g_tasks[i].cr3 == active_cr3) {
+                sprintf("\033[33m[SCHED WARN]\033[0m skipping destroy_pml4 for active CR3=0x%llx\n",
+                        (unsigned long long)active_cr3);
             }
             zero_mem(&g_tasks[i], sizeof(task_t));
             g_tasks[i].state = TASK_UNUSED;
@@ -783,7 +855,12 @@ uint64_t sched_on_timer_tick(uint64_t current_rsp) {
     }
 
     if (next_idx < 0) {
-        curr->state = TASK_RUNNING;
+        if (curr->state != TASK_ZOMBIE) {
+            curr->state = TASK_RUNNING;
+        } else {
+            sprintf("\033[33m[SCHED WARN]\033[0m no TASK_READY found while curr slot=%d pid=%u is TASK_ZOMBIE\n",
+                    prev_idx, curr->pid);
+        }
         return current_rsp;
     }
 
@@ -793,8 +870,8 @@ uint64_t sched_on_timer_tick(uint64_t current_rsp) {
     next->quantum = DEFAULT_QUANTUM;
 
     trap_frame_t* next_tf = (trap_frame_t*)(uintptr_t)next->rsp;
-    sprintf("\033[32m[SCHED]\033[0m switch slot %d (pid=%u) -> slot %d (pid=%u) rip=0x%llx rsp=0x%llx cr3=0x%llx\n",
-            prev_idx, g_tasks[prev_idx].pid,
+    sprintf("\033[32m[SCHED]\033[0m switch slot %d (pid=%u, state=%d) -> slot %d (pid=%u) rip=0x%llx rsp=0x%llx cr3=0x%llx\n",
+            prev_idx, g_tasks[prev_idx].pid, (int)g_tasks[prev_idx].state,
             next_idx, next->pid,
             (unsigned long long)next_tf->rip,
             (unsigned long long)next->rsp,
@@ -821,8 +898,10 @@ void sched_yield(void) {
 
 void sched_exit(void) {
     if (g_current_task >= 0) {
-        sprintf("\033[33m[SCHED]\033[0m task slot=%d pid=%u entering TASK_ZOMBIE\n",
-                g_current_task, g_tasks[g_current_task].pid);
+        sprintf("\033[33m[SCHED]\033[0m task slot=%d pid=%u cr3=0x%llx entering TASK_ZOMBIE\n",
+                g_current_task,
+                g_tasks[g_current_task].pid,
+                (unsigned long long)g_tasks[g_current_task].cr3);
     }
     elf_cli();
     if (g_current_task >= 0) {
@@ -935,16 +1014,20 @@ int run(char* filename, size_t file_size, int argc, char** argv) {
         return -1;
     }
 
-    sprintf("\033[34m[ELF]\033[0m Running %s (entry=0x%llx, stack=0x%llx, argc=%d, argv=0x%llx, osabi=0x%x)\n",
+    sprintf("\033[34m[ELF]\033[0m Running %s (entry=0x%llx, stack=0x%llx, argc=%d, argv=0x%llx, osabi=0x%x, cr3=0x%llx)\n",
             filename,
             (unsigned long long)proc.entry,
             (unsigned long long)proc.stack_top,
             argc,
             (unsigned long long)user_argv_ptr,
-            proc.osabi);
+            proc.osabi,
+            (unsigned long long)elf_read_cr3());
 
     to_userland_ring3(proc.entry, proc.stack_top & ~0xFULL, argc, user_argv_ptr);
 
+    sprintf("\033[34m[ELF]\033[0m Returned from to_userland_ring3 for %s; unloading in CR3=0x%llx\n",
+            filename,
+            (unsigned long long)elf_read_cr3());
     program_unload(&proc);
     sprintf("\033[32m[ELF OK]\033[0m Process %s exited and unloaded\n", filename);
     return 0;
