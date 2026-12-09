@@ -556,7 +556,6 @@ void windoge(void) {
     temp();
     printf("Testing networking\n");
     test_networking();
-    halt();
     users_init();
     if (!fs_exists(WINDOGE_CONFIG_PATH)) {
         create_account_setup();
