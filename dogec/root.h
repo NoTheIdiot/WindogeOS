@@ -41,15 +41,15 @@ enum {
 };
 
 enum {
-    FS_READ   = 0x01,
-    FS_WRITE  = 0x02,
-    FS_CREATE = 0x03,
-    FS_DELETE = 0x04,
-    FS_STAT   = 0x05,
-    FS_LISTDIR = 0x06,
-    FS_CHDIR  = 0x07,
-    FS_GETDIR = 0x08,
-    FS_APPEND_RAW = 0x09,
+    FS_READ        = 0x01,
+    FS_WRITE       = 0x02,
+    FS_CREATE      = 0x03,
+    FS_DELETE      = 0x04,
+    FS_STAT        = 0x05,
+    FS_LISTDIR     = 0x06,
+    FS_CHDIR       = 0x07,
+    FS_GETDIR      = 0x08,
+    FS_APPEND_RAW  = 0x09,
     FS_READ_RAW_AT = 0x0A
 };
 
@@ -59,23 +59,31 @@ enum {
 };
 
 enum {
-    NET_PING = 0x01,
+    NET_PING        = 0x01,
     NET_TCP_CONNECT = 0x02,
-    NET_TCP_SEND = 0x03,
-    NET_TCP_RECV = 0x04,
-    NET_TCP_CLOSE = 0x05,
-    NET_DNS_RESOLVE = 0x06
+    NET_TCP_SEND    = 0x03,
+    NET_TCP_RECV    = 0x04,
+    NET_TCP_CLOSE   = 0x05,
+    NET_DNS_RESOLVE = 0x06,
+    NET_HTTP_GET    = 0x07
 };
 
 enum {
-    PROC_RUN  = 0x01,
+    PROC_RUN    = 0x01,
     PROC_CREATE = 0x02,
-    PROC_EXIT = 0x03
+    PROC_EXIT   = 0x03
 };
 
 typedef struct {
     uint64_t size;
 } doge_fs_stat_t;
+
+typedef struct {
+    const char *url;
+    char       *out_body;
+    uint64_t    out_cap;
+    int32_t    *status;
+} doge_http_req_t;
 
 #define ERR_UNKNOWN_SYSCALL ((uint64_t)-1)
 #define ERR_UNKNOWN_OPCODE  ((uint64_t)-2)
@@ -557,6 +565,12 @@ static inline uint64_t root_net(uint32_t opcode, ...) {
             uint64_t timeout_ms = va_arg(args, uint64_t);
             ret = syscall_4(NET, NET_DNS_RESOLVE, (uint64_t)hostname,
                             (uint64_t)address, timeout_ms);
+            break;
+        }
+        case NET_HTTP_GET: {
+            const doge_http_req_t *req = va_arg(args, const doge_http_req_t *);
+            uint64_t timeout_ms = va_arg(args, uint64_t);
+            ret = syscall_3(NET, NET_HTTP_GET, (uint64_t)req, timeout_ms);
             break;
         }
         default:

@@ -42,6 +42,7 @@ USERLAND_PROGRAMS = (
     "sysinfo",
     "test",
     "vi",
+    "get",
 )
 
 SYSTEM_PROGRAMS = (

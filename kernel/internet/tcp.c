@@ -53,6 +53,7 @@ static tcp_state_t tcp_state;
 static uint8_t remote_mac[6];
 static uint8_t remote_ip[4];
 static uint16_t local_port;
+static uint16_t next_local_port = 49152;
 static uint16_t remote_port;
 static uint32_t local_sequence;
 static uint32_t remote_sequence;
@@ -250,6 +251,7 @@ static bool poll_connection(void) {
         local_sequence = acknowledgment;
     }
 
+    bool need_ack = false;
     if (payload_length != 0) {
         if (sequence == remote_sequence &&
             payload_length <= sizeof(tcp_rx_buffer) - tcp_rx_length) {
@@ -257,13 +259,16 @@ static bool poll_connection(void) {
             tcp_rx_length += payload_length;
             remote_sequence += payload_length;
         }
-        send_segment(TCP_ACK, NULL, 0, false);
+        need_ack = true;
     }
     if (flags & TCP_FIN) {
         if (sequence + payload_length == remote_sequence) {
             remote_sequence++;
         }
         tcp_state = TCP_CLOSE_WAIT;
+        need_ack = true;
+    }
+    if (need_ack) {
         send_segment(TCP_ACK, NULL, 0, false);
     }
     return true;
@@ -279,7 +284,10 @@ int tcp_connect(const uint8_t dst_ip[4], const uint8_t dst_mac[6],
     memcpy(remote_ip, dst_ip, sizeof(remote_ip));
     memcpy(remote_mac, dst_mac, sizeof(remote_mac));
     remote_port = dst_port;
-    local_port = 49152;
+    local_port = next_local_port++;
+    if (next_local_port < 49152) {
+        next_local_port = 49152;
+    }
     local_sequence = 0x57494E44U + ip_identification++;
     remote_sequence = 0;
     tcp_rx_length = 0;
@@ -360,7 +368,13 @@ int tcp_recv(void *buffer, uint16_t capacity, uint32_t timeout_ms) {
     }
 
     if (tcp_rx_length == 0) {
-        return tcp_state == TCP_CLOSE_WAIT ? 0 : -1;
+        if (tcp_state == TCP_CLOSE_WAIT) {
+            return 0;
+        }
+        if (tcp_state == TCP_CLOSED) {
+            return -1;
+        }
+        return 0;
     }
 
     uint16_t count = (uint16_t)tcp_rx_length;

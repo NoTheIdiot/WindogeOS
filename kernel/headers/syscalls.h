@@ -58,7 +58,8 @@ enum {
     NET_TCP_SEND = 3,
     NET_TCP_RECV = 4,
     NET_TCP_CLOSE = 5,
-    NET_DNS_RESOLVE = 6
+    NET_DNS_RESOLVE = 6,
+    NET_HTTP_GET = 7
 };
 
 enum {
