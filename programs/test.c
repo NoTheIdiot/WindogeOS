@@ -180,7 +180,7 @@ static int test_doge_misc(void) {
 }
 
 static int test_ab_interleave(void) {
-    const char *prog_a = "/programs/A";
+    const char *prog_a = "/programs/test2";
     printf("[AB] Step 1: Checking '%s' via FS_STAT...\n", prog_a);
 
     doge_fs_stat_t st;
