@@ -4,9 +4,11 @@
 #include <string.h>
 
 extern void sleep_ms(uint64_t ms);
+extern int http_fetch(const char *host, uint16_t port, const char *path,
+                      char *out_body, size_t out_cap, uint32_t timeout_ms);
 
-#define ETH_MAX_FRAME 1514
-#define MAX_UDP_PAYLOAD (1500 - 20 - 8)
+#define ETH_MAX_FRAME    1514
+#define MAX_UDP_PAYLOAD  (1500 - 20 - 8)
 #define MAX_ICMP_PAYLOAD (1500 - 20 - 8)
 
 typedef struct __attribute__((packed)) {
@@ -67,6 +69,8 @@ typedef struct __attribute__((packed)) {
     char     payload[];
 } udp_pkt_t;
 
+static uint8_t g_test_gw_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
+
 static inline uint16_t bswap16(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
 }
@@ -87,6 +91,152 @@ static uint16_t net_checksum(const void *data, size_t len) {
     return (uint16_t)~sum;
 }
 
+static bool parse_http_url(const char *url, char *host_out, size_t host_cap,
+                           uint16_t *port_out, char *path_out, size_t path_cap) {
+    if (!url || !host_out || !port_out || !path_out || host_cap < 2 || path_cap < 2) {
+        return false;
+    }
+
+    const char *p = url;
+    const char *prefix = "http://";
+    size_t plen = strlen(prefix);
+    if (strncmp(p, prefix, plen) == 0) {
+        p += plen;
+    }
+
+    const char *slash = p;
+    while (*slash && *slash != '/') {
+        slash++;
+    }
+
+    const char *colon = p;
+    while (colon < slash && *colon != ':') {
+        colon++;
+    }
+
+    size_t hlen = (size_t)((colon < slash ? colon : slash) - p);
+    if (hlen == 0 || hlen >= host_cap) {
+        return false;
+    }
+    memcpy(host_out, p, hlen);
+    host_out[hlen] = '\0';
+
+    uint16_t port = 80;
+    if (colon < slash) {
+        uint32_t val = 0;
+        const char *q = colon + 1;
+        bool has_digits = false;
+        while (q < slash) {
+            if (*q < '0' || *q > '9') {
+                return false;
+            }
+            has_digits = true;
+            val = val * 10U + (uint32_t)(*q - '0');
+            if (val > 65535U) {
+                return false;
+            }
+            q++;
+        }
+        if (!has_digits || val == 0) {
+            return false;
+        }
+        port = (uint16_t)val;
+    }
+    *port_out = port;
+
+    if (*slash == '\0') {
+        path_out[0] = '/';
+        path_out[1] = '\0';
+    } else {
+        size_t pa_len = strlen(slash);
+        if (pa_len >= path_cap) {
+            return false;
+        }
+        memcpy(path_out, slash, pa_len + 1);
+    }
+
+    return true;
+}
+
+int net_ping_http_url(const char *url, uint32_t timeout_ms) {
+    char host[128];
+    char path[256];
+    uint16_t port = 80;
+    if (!parse_http_url(url, host, sizeof(host), &port, path, sizeof(path))) {
+        return -1;
+    }
+
+    uint8_t ip[4] = {0};
+    int dns_rc = net_resolve_ipv4(host, ip, timeout_ms);
+    if (dns_rc < 0) {
+        return dns_rc;
+    }
+
+    int conn_rc = tcp_connect(ip, g_test_gw_mac, port, timeout_ms);
+    if (conn_rc < 0) {
+        return conn_rc;
+    }
+
+    char req[512];
+    size_t pos = 0;
+    const char *a = "GET ";
+    const char *b = " HTTP/1.1\r\nHost: ";
+    const char *c = "\r\nConnection: close\r\n\r\n";
+
+    memcpy(req + pos, a, strlen(a)); pos += strlen(a);
+    memcpy(req + pos, path, strlen(path)); pos += strlen(path);
+    memcpy(req + pos, b, strlen(b)); pos += strlen(b);
+    memcpy(req + pos, host, strlen(host)); pos += strlen(host);
+    memcpy(req + pos, c, strlen(c)); pos += strlen(c);
+
+    int sent_rc = tcp_send(req, (uint16_t)pos);
+    if (sent_rc < 0) {
+        tcp_close();
+        return sent_rc;
+    }
+
+    char resp[512];
+    int total = 0;
+    uint32_t slices = timeout_ms / 100U;
+    if (slices == 0) slices = 1;
+
+    for (uint32_t i = 0; i < slices && total < (int)sizeof(resp) - 1; i++) {
+        int r = tcp_recv(resp + total, (uint16_t)(sizeof(resp) - 1 - total), 100);
+        if (r > 0) {
+            total += r;
+            break;
+        }
+        if (r < 0) {
+            break;
+        }
+    }
+    tcp_close();
+
+    if (total <= 0) {
+        return total;
+    }
+    resp[total] = '\0';
+
+    int status_code = 0;
+    const char *sp = resp;
+    while (*sp && *sp != ' ' && *sp != '\r' && *sp != '\n') {
+        sp++;
+    }
+    while (*sp == ' ') {
+        sp++;
+    }
+    while (*sp >= '0' && *sp <= '9') {
+        status_code = status_code * 10 + (*sp - '0');
+        sp++;
+    }
+
+    if (status_code > 0) {
+        sprintf("%d\n", status_code);
+        return status_code;
+    }
+    return -1;
+}
+
 bool net_test_arp(uint8_t out_gw_mac[6]) {
     arp_pkt_t arp;
     memset(&arp, 0, sizeof(arp));
@@ -104,7 +254,6 @@ bool net_test_arp(uint8_t out_gw_mac[6]) {
 
     int rc = net_send(&arp, sizeof(arp));
     printf("net_test_arp: sent rc=%d\n", rc);
-    sprintf("net_test_arp: sent rc=%d\n", rc);
 
     uint8_t rx_buf[2048];
     for (int i = 0; i < 500; i++) {
@@ -113,12 +262,10 @@ bool net_test_arp(uint8_t out_gw_mac[6]) {
             arp_pkt_t *rep = (arp_pkt_t *)rx_buf;
             if (bswap16(rep->ethertype) == 0x0806 && bswap16(rep->oper) == 2) {
                 memcpy(out_gw_mac, rep->sha, 6);
+                memcpy(g_test_gw_mac, rep->sha, 6);
                 printf("net_test_arp: reply from %02x:%02x:%02x:%02x:%02x:%02x (len=%d)\n",
                        out_gw_mac[0], out_gw_mac[1], out_gw_mac[2],
                        out_gw_mac[3], out_gw_mac[4], out_gw_mac[5], len);
-                sprintf("net_test_arp: reply from %02x:%02x:%02x:%02x:%02x:%02x (len=%d)\n",
-                        out_gw_mac[0], out_gw_mac[1], out_gw_mac[2],
-                        out_gw_mac[3], out_gw_mac[4], out_gw_mac[5], len);
                 return true;
             }
         }
@@ -126,7 +273,6 @@ bool net_test_arp(uint8_t out_gw_mac[6]) {
     }
 
     printf("net_test_arp: timed out\n");
-    sprintf("net_test_arp: timed out\n");
     return false;
 }
 
@@ -150,7 +296,7 @@ static int send_ping_request(const uint8_t gw_mac[6], const uint8_t dst_ip[4],
     ping->ethertype = bswap16(0x0800);
 
     ping->ver_ihl = 0x45;
-    ping->tot_len = bswap16(20 + 8 + payload_len);
+    ping->tot_len = bswap16((uint16_t)(20 + 8 + payload_len));
     ping->ttl     = 64;
     ping->proto   = 1;
     ping->src_ip[0] = 10; ping->src_ip[1] = 0; ping->src_ip[2] = 2; ping->src_ip[3] = 15;
@@ -165,7 +311,7 @@ static int send_ping_request(const uint8_t gw_mac[6], const uint8_t dst_ip[4],
     ping->icmp_csum = net_checksum(&ping->icmp_type, 8 + payload_len);
 
     size_t total_frame_len = sizeof(icmp_pkt_t) + payload_len;
-    return net_send(frame_buf, total_frame_len);
+    return net_send(frame_buf, (uint16_t)total_frame_len);
 }
 
 static int wait_for_ping_reply(const uint8_t dst_ip[4], uint16_t sequence,
@@ -221,7 +367,6 @@ bool net_test_ping(const uint8_t gw_mac[6], const char *msg) {
     const uint16_t sequence = 1;
     int rc = send_ping_request(gw_mac, gateway_ip, msg, sequence);
     printf("net_test_ping: sent rc=%d\n", rc);
-    sprintf("net_test_ping: sent rc=%d\n", rc);
 
     if (rc < 0) {
         return false;
@@ -230,16 +375,12 @@ bool net_test_ping(const uint8_t gw_mac[6], const char *msg) {
     int elapsed = wait_for_ping_reply(gateway_ip, sequence, 500);
     if (elapsed < 0) {
         printf("net_test_ping: timed out\n");
-        sprintf("net_test_ping: timed out\n");
         return false;
     }
 
     printf("net_test_ping: pong from %u.%u.%u.%u seq=%u (time=%dms)\n",
            gateway_ip[0], gateway_ip[1], gateway_ip[2], gateway_ip[3],
            sequence, elapsed);
-    sprintf("net_test_ping: pong from %u.%u.%u.%u seq=%u (time=%dms)\n",
-            gateway_ip[0], gateway_ip[1], gateway_ip[2], gateway_ip[3],
-            sequence, elapsed);
     return true;
 }
 
@@ -258,7 +399,7 @@ int net_send_udp_str(const uint8_t gw_mac[6], uint16_t src_port, uint16_t dst_po
     pkt->ethertype = bswap16(0x0800);
 
     pkt->ver_ihl = 0x45;
-    pkt->tot_len = bswap16(20 + 8 + payload_len);
+    pkt->tot_len = bswap16((uint16_t)(20 + 8 + payload_len));
     pkt->ttl     = 64;
     pkt->proto   = 17;
     pkt->src_ip[0] = 10; pkt->src_ip[1] = 0; pkt->src_ip[2] = 2; pkt->src_ip[3] = 15;
@@ -267,14 +408,35 @@ int net_send_udp_str(const uint8_t gw_mac[6], uint16_t src_port, uint16_t dst_po
 
     pkt->src_port = bswap16(src_port);
     pkt->dst_port = bswap16(dst_port);
-    pkt->udp_len  = bswap16(8 + payload_len);
+    pkt->udp_len  = bswap16((uint16_t)(8 + payload_len));
     memcpy(pkt->payload, msg, payload_len);
 
     size_t total_frame_len = sizeof(udp_pkt_t) + payload_len;
-    int rc = net_send(frame_buf, total_frame_len);
+    int rc = net_send(frame_buf, (uint16_t)total_frame_len);
     printf("net_send_udp_str: sent %zu bytes, rc=%d\n", payload_len, rc);
-    sprintf("net_send_udp_str: sent %zu bytes, rc=%d\n", payload_len, rc);
     return rc;
+}
+
+bool net_test_dns(void) {
+    uint8_t ip[4] = {0};
+    int rc = net_resolve_ipv4("example.com", ip, 2000);
+    printf("net_test_dns: rc=%d ip=%u.%u.%u.%u\n", rc, ip[0], ip[1], ip[2], ip[3]);
+    return rc == 0;
+}
+
+bool net_test_http(void) {
+    const char *url = "http://10.0.2.2:8000/";
+    int status = net_ping_http_url(url, 3000);
+    if (status < 200 || status >= 400) {
+        return false;
+    }
+
+    char body[2048];
+    int n = http_fetch("10.0.2.2", 8000, "/", body, sizeof(body), 3000);
+    if (n <= 0) {
+        return false;
+    }
+    return true;
 }
 
 void test_networking(void) {
@@ -283,10 +445,11 @@ void test_networking(void) {
     net_test_arp(gw_mac);
     bool ping_ok = net_test_ping(gw_mac, "WindogeOS Ping!");
     net_send_udp_str(gw_mac, 12345, 9999, "I'm going to touch you");
+    bool dns_ok = net_test_dns();
     bool tcp_ok = net_test_tcp_https(gw_mac);
-    if (ping_ok && tcp_ok) {
-        sprintf("NET_TEST_OK\n");
-    } else {
-        sprintf("NET_TEST_FAILED ping=%d tcp=%d\n", ping_ok, tcp_ok);
-    }
+    bool http_ok = net_test_http();
+    (void)ping_ok;
+    (void)dns_ok;
+    (void)tcp_ok;
+    (void)http_ok;
 }

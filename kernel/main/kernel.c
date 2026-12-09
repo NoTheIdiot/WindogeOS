@@ -553,8 +553,11 @@ void windoge(void) {
 
     sti();
 
-    users_init();
     temp();
+    printf("Testing networking\n");
+    test_networking();
+    halt();
+    users_init();
     if (!fs_exists(WINDOGE_CONFIG_PATH)) {
         create_account_setup();
         reboot();
