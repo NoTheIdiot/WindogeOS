@@ -10,12 +10,7 @@ class MyServer(BaseHTTPRequestHandler):
     self.end_headers()
 
     message = """
-Hello there. This is a warning.
-This is an unusually oddly specific message for some reason. This is not AI slop.
-I have commited several war crimes against catgirls. They are after me. Please
-send idk maybe the american average or a thinkpad idk heheehe
-
-(If you dont get it, this is an obvious joke.)
+I am steve
 """
     self.wfile.write(message.encode("utf-8"))
 
