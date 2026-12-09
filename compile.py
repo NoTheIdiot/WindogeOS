@@ -13,7 +13,7 @@ import time
 
 ARCHITECTURE = os.environ.get("ARCH", "x86_64")
 FIRMWARE = os.environ.get("FIRMWARE", "BIOS").upper()
-VERSION = "v0.5-Beta1"
+VERSION = "v0.5-Beta2"
 IMAGE_NAME = f"WindogeOS-{ARCHITECTURE}"
 
 BIN_DIR = os.path.abspath("binaries")
