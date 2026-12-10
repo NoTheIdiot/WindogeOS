@@ -7,8 +7,9 @@
 #include <string.h>
 #include <dogeio.h>
 
-#define WINDOGE_CONFIG_PATH ".windoge"
-#define DEFAULT_SHELL_PATH "/programs/sh"
+#define WINDOGE_CONFIG_PATH "/.windoge"
+#define DEFAULT_SHELL_PATH "/system/dogeshell"
+#define ALT_SHELL_PATH "/programs/sh"
 #define MAX_SHELL_PATH 128
 
 #ifndef PCI_CONFIG_ADDR
@@ -19,13 +20,37 @@
 #define PCI_CONFIG_DATA 0xCFCU
 #endif
 
+#ifndef MSR_IA32_GS_BASE
+#define MSR_IA32_GS_BASE 0xC0000101U
+#endif
+
+#ifndef MSR_IA32_KERNEL_GS_BASE
+#define MSR_IA32_KERNEL_GS_BASE 0xC0000102U
+#endif
+
 extern int init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
 extern int storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
+extern void elf_sched_init(void);
+
+static void wrmsr_u64(uint32_t msr, uint64_t val) {
+    __asm__ volatile (
+        "wrmsr"
+        :
+        : "c" (msr),
+          "a" ((uint32_t)(val & 0xFFFFFFFFULL)),
+          "d" ((uint32_t)(val >> 32))
+    );
+}
 
 static void enter_user_directory(void) {
+    const char *uname = user_current_name();
+    if (!uname || uname[0] == '\0') {
+        return;
+    }
+
     char path[sizeof("/users/") + MAX_USERNAME];
     strcpy(path, "/users/");
-    strcat(path, user_current_name());
+    strncat(path, uname, MAX_USERNAME - 1);
     if (fs_chdir(path) != 0) {
         printf("[account] could not enter user directory: %s\n", path);
     }
@@ -76,13 +101,8 @@ void init_cpu_gs(uint64_t kernel_stack_top) {
     bootstrap_cpu_gs.user_stack_scratch = 0;
 
     uint64_t gs_base = (uint64_t)&bootstrap_cpu_gs;
-    __asm__ volatile (
-        "wrmsr"
-        :
-        : "c" (0xC0000102),
-          "a" ((uint32_t)(gs_base & 0xFFFFFFFF)),
-          "d" ((uint32_t)(gs_base >> 32))
-    );
+    wrmsr_u64(MSR_IA32_GS_BASE, gs_base);
+    wrmsr_u64(MSR_IA32_KERNEL_GS_BASE, gs_base);
 }
 
 static void enable_sse2(void) {
@@ -188,28 +208,91 @@ static void init_nvme_subsystem(uint64_t *out_bar0, uint64_t *out_bar1) {
 }
 
 static int save_default_shell_config(const char *shell_path) {
-    char buf[MAX_SHELL_PATH + 16];
-    const char *prefix = "shell=";
-    size_t p_len = strlen(prefix);
-    size_t s_len = strlen(shell_path);
+    char existing[512];
+    char updated[512];
+    size_t out_len = 0;
+    bool replaced = false;
 
-    if (p_len + s_len + 2 >= sizeof(buf)) {
+    if (!shell_path || shell_path[0] == '\0') {
         return -1;
     }
 
-    memcpy(buf, prefix, p_len);
-    memcpy(buf + p_len, shell_path, s_len);
-    buf[p_len + s_len] = '\n';
-    buf[p_len + s_len + 1] = '\0';
+    size_t s_len = strlen(shell_path);
+    if (s_len >= MAX_SHELL_PATH || s_len + 8 >= sizeof(updated)) {
+        return -1;
+    }
 
-    fs_create(WINDOGE_CONFIG_PATH);
+    existing[0] = '\0';
+    if (fs_exists(WINDOGE_CONFIG_PATH)) {
+        int n = fs_read(WINDOGE_CONFIG_PATH, existing, sizeof(existing) - 1);
+        if (n > 0) {
+            existing[n] = '\0';
+        }
+    }
 
-    return fs_write(WINDOGE_CONFIG_PATH, buf, strlen(buf));
+    char *line = existing;
+    while (*line != '\0') {
+        char *next_line = line;
+        while (*next_line != '\0' && *next_line != '\n' && *next_line != '\r') {
+            next_line++;
+        }
+        char saved_sep = *next_line;
+        if (*next_line != '\0') {
+            *next_line = '\0';
+            next_line++;
+            while (*next_line == '\n' || *next_line == '\r') {
+                next_line++;
+            }
+        }
+
+        if (strncmp(line, "shell=", 6) == 0) {
+            if (out_len + 6 + s_len + 1 >= sizeof(updated)) {
+                return -1;
+            }
+            memcpy(updated + out_len, "shell=", 6);
+            out_len += 6;
+            memcpy(updated + out_len, shell_path, s_len);
+            out_len += s_len;
+            updated[out_len++] = '\n';
+            replaced = true;
+        } else if (line[0] != '\0') {
+            size_t l_len = strlen(line);
+            if (out_len + l_len + 1 >= sizeof(updated)) {
+                return -1;
+            }
+            memcpy(updated + out_len, line, l_len);
+            out_len += l_len;
+            updated[out_len++] = '\n';
+        }
+
+        if (saved_sep == '\0') {
+            break;
+        }
+        line = next_line;
+    }
+
+    if (!replaced) {
+        if (out_len + 6 + s_len + 1 >= sizeof(updated)) {
+            return -1;
+        }
+        memcpy(updated + out_len, "shell=", 6);
+        out_len += 6;
+        memcpy(updated + out_len, shell_path, s_len);
+        out_len += s_len;
+        updated[out_len++] = '\n';
+    }
+
+    updated[out_len] = '\0';
+
+    if (!fs_exists(WINDOGE_CONFIG_PATH)) {
+        fs_create(WINDOGE_CONFIG_PATH);
+    }
+
+    return fs_write(WINDOGE_CONFIG_PATH, updated, out_len);
 }
 
 static void load_default_shell_config(char *out_shell, size_t out_size) {
     char buf[512];
-    int bytes_read = 0;
 
     strncpy(out_shell, DEFAULT_SHELL_PATH, out_size - 1);
     out_shell[out_size - 1] = '\0';
@@ -218,7 +301,7 @@ static void load_default_shell_config(char *out_shell, size_t out_size) {
         return;
     }
 
-    bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
+    int bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
     if (bytes_read <= 0) {
         return;
     }
@@ -231,8 +314,7 @@ static void load_default_shell_config(char *out_shell, size_t out_size) {
             next_line++;
         }
         if (*next_line != '\0') {
-            *next_line = '\0';
-            next_line++;
+            *next_line++ = '\0';
             while (*next_line == '\n' || *next_line == '\r') {
                 next_line++;
             }
@@ -256,6 +338,11 @@ static void load_default_shell_config(char *out_shell, size_t out_size) {
 
 static void load_default_font_config(void) {
     char buf[512];
+    if (!fs_exists(WINDOGE_CONFIG_PATH)) {
+        set_font(vga_text);
+        return;
+    }
+
     int bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
     if (bytes_read <= 0 || (size_t)bytes_read >= sizeof(buf)) {
         set_font(vga_text);
@@ -297,6 +384,11 @@ static void load_default_font_config(void) {
 
 static void load_default_color_config(void) {
     char buf[512];
+    if (!fs_exists(WINDOGE_CONFIG_PATH)) {
+        set_default_text_color(COLOR_GRAY);
+        return;
+    }
+
     int bytes_read = fs_read(WINDOGE_CONFIG_PATH, buf, sizeof(buf) - 1);
     if (bytes_read <= 0 || (size_t)bytes_read >= sizeof(buf)) {
         set_default_text_color(COLOR_GRAY);
@@ -354,25 +446,6 @@ static void load_default_color_config(void) {
     set_default_text_color(color);
 }
 
-static void prompt_default_shell(char *out_shell, size_t out_size) {
-    char choice[MAX_SHELL_PATH];
-
-    printf("\nDefault Shell Setup:\n");
-    printf("  1) /system/dogeshell (default)\n");
-    printf("  2) /programs/sh \n");
-    input("Default shell [1]: ", choice, sizeof(choice));
-
-    if (strcmp(choice, "2") == 0) {
-        strncpy(out_shell, "/programs/sh", out_size - 1);
-        out_shell[out_size - 1] = '\0';
-    } else if (choice[0] == '\0' || strcmp(choice, "1") == 0) {
-        strncpy(out_shell, "/system/dogeshell", out_size - 1);
-        out_shell[out_size - 1] = '\0';
-    } else {
-        strncpy(out_shell, "/system/dogeshell", out_size - 1);
-        out_shell[out_size - 1] = '\0';
-    }
-}
 
 static void login_screen(void) {
     char username[MAX_USERNAME];
@@ -403,8 +476,8 @@ static void create_account_setup(void) {
     char password[64];
     char confirm[64];
     char selected_shell[MAX_SHELL_PATH];
-
     fs_create(WINDOGE_CONFIG_PATH);
+
     while (1) {
         clear();
         printf("WindogeOS Account Setup\nWelcome to WindogeOS setup. Create an account, select shell and thats it.\n\n");
@@ -425,8 +498,6 @@ static void create_account_setup(void) {
             continue;
         }
 
-        prompt_default_shell(selected_shell, sizeof(selected_shell));
-
         int rc = user_add(username, password, 1);
         if (rc < 0) {
             printf("\n[\033[91m bad \033[0m] Could not create account (rc=%d). Press any key...\n", rc);
@@ -434,84 +505,10 @@ static void create_account_setup(void) {
             continue;
         }
 
-        if (user_login(username, password) < 0) {
-            printf("\n[\033[91m bad \033[0m] Account created, but login failed. Press any key...\n");
-            wait_for_next();
-            continue;
-        }
-        enter_user_directory();
-
-        if (save_default_shell_config(selected_shell) < 0) {
-            printf("\n[\033[91m bad \033[0m] Warning: failed to save %s\n", WINDOGE_CONFIG_PATH);
-        }
-
         return;
     }
 }
 
-extern bool usb_msc_present(void);
-extern uint64_t usb_msc_sector_count(void);
-extern int usb_msc_read_sector(uint64_t lba, uint8_t *buffer);
-extern int usb_msc_write_sector(uint64_t lba, const uint8_t *buffer);
-
-static void temp(void) {
-    if (!usb_msc_present()) {
-        printf("[usb-msc-test] no USB MSC device detected (skipping)\n");
-        return;
-    }
-
-    uint64_t sectors = usb_msc_sector_count();
-    printf("[usb-msc-test] MSC present, sectors=%llu\n", (unsigned long long)sectors);
-    if (sectors == 0u) {
-        printf("[usb-msc-test] FAIL: sector count is 0\n");
-        return;
-    }
-
-    uint64_t test_lba = (sectors > 128u) ? 64u : (sectors - 1u);
-
-    uint8_t orig[512];
-    uint8_t pattern[512];
-    uint8_t verify[512];
-
-    if (usb_msc_read_sector(test_lba, orig) != 0) {
-        printf("[usb-msc-test] FAIL: read LBA %llu failed\n", (unsigned long long)test_lba);
-        return;
-    }
-
-    for (size_t i = 0; i < sizeof(pattern); i++) {
-        pattern[i] = (uint8_t)((i * 13u + 0x5Au) & 0xFFu);
-        verify[i] = 0u;
-    }
-
-    if (usb_msc_write_sector(test_lba, pattern) != 0) {
-        printf("[usb-msc-test] FAIL: write LBA %llu failed\n", (unsigned long long)test_lba);
-        return;
-    }
-
-    if (usb_msc_read_sector(test_lba, verify) != 0) {
-        printf("[usb-msc-test] FAIL: readback LBA %llu failed\n", (unsigned long long)test_lba);
-        (void)usb_msc_write_sector(test_lba, orig);
-        return;
-    }
-
-    bool matched = true;
-    for (size_t i = 0; i < sizeof(pattern); i++) {
-        if (verify[i] != pattern[i]) {
-            matched = false;
-            break;
-        }
-    }
-    int restore_rc = usb_msc_write_sector(test_lba, orig);
-
-    if (!matched) {
-        printf("[usb-msc-test] FAIL: readback mismatch at LBA %llu\n", (unsigned long long)test_lba);
-        return;
-    }
-
-    printf("[usb-msc-test] PASS: write/read verified at LBA %llu (restore=%d)\n",
-           (unsigned long long)test_lba, restore_rc);
-}
-extern void elf_sched_init(void);
 void windoge(void) {
     enable_sse2();
     printf("Starting WindogeOS... [v0.5]\n");
@@ -526,6 +523,7 @@ void windoge(void) {
         halt();
     }
     init_smp();
+
     uint64_t current_rsp;
     __asm__ volatile ("movq %%rsp, %0" : "=r"(current_rsp));
     init_cpu_gs(current_rsp);
@@ -538,41 +536,32 @@ void windoge(void) {
         printf("[\033[91m bad \033[0m] Drive initialization failed, try rebooting the machine.\n");
         halt();
     }
+
     init_keyboard();
     init_rtc_time();
     if (fs_mount()) {
         printf("[\033[91m bad \033[0m] Mount failed, hard drive may be failing, or try rebooting.\n");
         halt();
     }
+
     init_syscalls();
     elf_sched_init();
-    
+
     start_network();
     load_default_font_config();
     load_default_color_config();
 
     sti();
 
-    temp();
     users_init();
     if (!fs_exists(WINDOGE_CONFIG_PATH)) {
         create_account_setup();
         reboot();
-    } else {
-        login_screen();
     }
+    login_screen();
 
     char default_shell[MAX_SHELL_PATH];
-    load_default_shell_config(default_shell, sizeof(default_shell));
+    run("/system/start", 65536, 0, NULL);
 
-    clear();
-    uint32_t shell_size;
-    if (fs_get_size(default_shell, &shell_size) != 0) {
-        printf("Failed to load shell: %s\n", default_shell);
-        halt();
-    }
-    while (true) {
-        run(default_shell, shell_size, 0, NULL);
-    }
     halt();
 }

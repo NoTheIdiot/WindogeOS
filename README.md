@@ -10,7 +10,7 @@ not unix
 Most x86_64 CPUs will work. Intel Atoms, early Pentiums (2000-2010), and Core 2 Duos are well tested
 and very compatible.
 
-Literally just 6MB of SSD and 6MB of RAM for booting.
+Literally just 8MB of SSD and 6MB of RAM for booting.
 24MB if want to use CC
 
 ## Updates

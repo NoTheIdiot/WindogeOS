@@ -24,7 +24,7 @@ LIMINE_BIOS_SYS = os.path.join(BIN_DIR, "limine-bios.sys")
 LIMINE_BIOS_CD = os.path.join(BIN_DIR, "limine-bios-cd.bin")
 LIMINE_UEFI_CD = os.path.join(BIN_DIR, "limine-uefi-cd.bin")
 
-HDD_SIZE_MIB = 6
+HDD_SIZE_MIB = 8
 BOOT_PARTITION_SIZE_MIB = 1
 
 USERLAND_PROGRAMS = (
@@ -48,7 +48,8 @@ USERLAND_PROGRAMS = (
 SYSTEM_PROGRAMS = (
     "dogeshell",
     "settings",
-    "pkg"
+    "pkg",
+    "gjeorughege"
 )
 
 DEFAULT_PACKAGED_PROGRAMS = (

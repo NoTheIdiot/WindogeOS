@@ -28,7 +28,10 @@ static int valid_username(const char *username) {
 }
 
 static int ensure_user_home(const char *username) {
-    if (!valid_username(username)) return -1;
+    if (!valid_username(username)) {
+        printf("\n[dbg] ensure_user_home: invalid username len=%u\n", (unsigned)strlen(username));
+        return -1;
+    }
 
     if (!fs_exists(USERS_DIR_PATH) && fs_mkdir(USERS_DIR_PATH) != 0) {
         return -1;
