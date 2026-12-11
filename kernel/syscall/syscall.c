@@ -458,6 +458,12 @@ static inline uint64_t handle_ipc(registers_t *regs) {
 #define LOG_OK(fmt, ...)   sprintf(ANSI_GREEN "[OK ] " fmt ANSI_RESET, ##__VA_ARGS__)
 #endif
 
+extern int  tls_connect(const uint8_t dst_ip[4], const uint8_t dst_mac[6],
+                        uint16_t dst_port, const char *sni_host, uint32_t timeout_ms);
+extern int  tls_send(const void *data, uint16_t len);
+extern int  tls_recv(void *buffer, uint16_t capacity, uint32_t timeout_ms);
+extern void tls_close(void);
+
 typedef struct {
     const char *url;
     char       *out_body;
@@ -590,6 +596,277 @@ static int parse_http_link(const char *url, char *host, size_t host_cap,
     return 0;
 }
 
+static int parse_https_link(const char *url,
+                            char *host_out, size_t host_cap,
+                            uint16_t *port_out,
+                            char *path_out, size_t path_cap) {
+    if (!url || !host_out || host_cap == 0 || !port_out || !path_out || path_cap == 0) {
+        return -1;
+    }
+
+    const char *prefix = "https://";
+    size_t plen = strlen(prefix);
+    if (strncmp(url, prefix, plen) != 0) {
+        return -1;
+    }
+
+    const char *p = url + plen;
+    if (*p == '\0' || *p == '/' || *p == ':') {
+        return -1;
+    }
+
+    const char *slash = p;
+    while (*slash != '\0' && *slash != '/') {
+        slash++;
+    }
+
+    size_t authority_len = (size_t)(slash - p);
+    const char *colon = p;
+    while (colon < slash && *colon != ':') {
+        colon++;
+    }
+
+    size_t host_len = (size_t)(colon - p);
+    if (host_len == 0 || host_len + 1 > host_cap) {
+        return -1;
+    }
+    memcpy(host_out, p, host_len);
+    host_out[host_len] = '\0';
+
+    uint16_t port = 443;
+    if (colon < slash) {
+        const char *q = colon + 1;
+        if (q == slash) {
+            return -1;
+        }
+        uint32_t val = 0;
+        while (q < slash) {
+            if (*q < '0' || *q > '9') {
+                return -1;
+            }
+            val = val * 10u + (uint32_t)(*q - '0');
+            if (val == 0 || val > 65535u) {
+                return -1;
+            }
+            q++;
+        }
+        port = (uint16_t)val;
+    }
+    (void)authority_len;
+    *port_out = port;
+
+    if (*slash == '\0') {
+        if (path_cap < 2) {
+            return -1;
+        }
+        path_out[0] = '/';
+        path_out[1] = '\0';
+    } else {
+        size_t path_len = strlen(slash);
+        if (path_len + 1 > path_cap) {
+            return -1;
+        }
+        memcpy(path_out, slash, path_len + 1);
+    }
+
+    return 0;
+}
+
+static uint64_t net_https_get(registers_t *regs, const uint8_t gateway_mac[6]) {
+    uint32_t timeout_ms = (uint32_t)regs->rdx;
+    if (timeout_ms == 0 || timeout_ms > NET_TIMEOUT_LIMIT_MS) {
+        LOG_ERR("https invalid timeout=%u (max=%u)\n",
+                timeout_ms, (unsigned)NET_TIMEOUT_LIMIT_MS);
+        return ERR_INVAL;
+    }
+
+    net_http_req_t req;
+    if (!copy_from_user(&req, (const void *)regs->rsi, sizeof(req))) {
+        LOG_ERR("https copy_from_user(req) failed at user ptr 0x%llx\n",
+                (unsigned long long)regs->rsi);
+        return ERR_BAD_PTR;
+    }
+    if (req.out_cap < 2 || req.out_cap > HTTP_RESP_MAX) {
+        LOG_ERR("https invalid out_cap=%llu (range 2..%u)\n",
+                (unsigned long long)req.out_cap, (unsigned)HTTP_RESP_MAX);
+        return ERR_INVAL;
+    }
+    if (!is_valid_user_ptr(req.out_body, (size_t)req.out_cap)) {
+        LOG_ERR("https bad out_body ptr=0x%llx cap=%llu\n",
+                (unsigned long long)(uintptr_t)req.out_body,
+                (unsigned long long)req.out_cap);
+        return ERR_BAD_PTR;
+    }
+    if (req.status != NULL && !is_valid_user_ptr(req.status, sizeof(int32_t))) {
+        LOG_ERR("https bad status ptr=0x%llx\n",
+                (unsigned long long)(uintptr_t)req.status);
+        return ERR_BAD_PTR;
+    }
+
+    static char url[HTTP_URL_MAX];
+    if (!copy_str_from_user(url, req.url, sizeof(url))) {
+        LOG_ERR("https copy_str_from_user(url) failed ptr=0x%llx\n",
+                (unsigned long long)(uintptr_t)req.url);
+        return ERR_BAD_PTR;
+    }
+
+    static char host[HTTP_HOST_MAX];
+    static char path[HTTP_PATH_MAX];
+    uint16_t port = 443;
+    if (parse_https_link(url, host, sizeof(host), &port, path, sizeof(path)) < 0) {
+        LOG_ERR("https url parse failed url='%s'\n", url);
+        return ERR_INVAL;
+    }
+
+    LOG_INFO("https target url='%s' host='%s' port=%u path='%s' timeout=%ums\n",
+             url, host, (unsigned)port, path, timeout_ms);
+
+    uint8_t ip[4];
+    if (try_parse_ipv4_host(host, ip)) {
+        if (ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0) {
+            LOG_ERR("https unspecified target ip 0.0.0.0 rejected\n");
+            return ERR_INVAL;
+        }
+        LOG_OK("https ipv4 literal %u.%u.%u.%u\n", ip[0], ip[1], ip[2], ip[3]);
+    } else {
+        LOG_INFO("https resolving dns host='%s'\n", host);
+        int dns_rc = net_resolve_ipv4(host, ip, timeout_ms);
+        if (dns_rc < 0) {
+            LOG_ERR("https dns failed host='%s' rc=%d\n", host, dns_rc);
+            return (uint64_t)(int64_t)-1;
+        }
+        LOG_OK("https dns resolved '%s' -> %u.%u.%u.%u (rc=%d)\n",
+               host, ip[0], ip[1], ip[2], ip[3], dns_rc);
+    }
+
+    static tls13_conn_t tls_conn;
+    if (!tls13_connect(&tls_conn, ip, gateway_mac, port, host, timeout_ms)) {
+        LOG_ERR("https tls13_connect failed dst=%u.%u.%u.%u:%u\n",
+                ip[0], ip[1], ip[2], ip[3], (unsigned)port);
+        return (uint64_t)(int64_t)-1;
+    }
+    LOG_OK("https tls13_connect established dst=%u.%u.%u.%u:%u\n",
+           ip[0], ip[1], ip[2], ip[3], (unsigned)port);
+
+    static char https_req[512];
+    const char *a = "GET ";
+    const char *b = " HTTP/1.1\r\nHost: ";
+    const char *c = "\r\nConnection: close\r\n\r\n";
+    size_t la = strlen(a);
+    size_t lp = strlen(path);
+    size_t lb = strlen(b);
+    size_t lh = strlen(host);
+    size_t lc = strlen(c);
+    if (la + lp + lb + lh + lc >= sizeof(https_req)) {
+        tls13_close(&tls_conn);
+        LOG_ERR("https request header too long (%llu >= %llu)\n",
+                (unsigned long long)(la + lp + lb + lh + lc),
+                (unsigned long long)sizeof(https_req));
+        return ERR_INVAL;
+    }
+
+    size_t pos = 0;
+    memcpy(https_req + pos, a, la); pos += la;
+    memcpy(https_req + pos, path, lp); pos += lp;
+    memcpy(https_req + pos, b, lb); pos += lb;
+    memcpy(https_req + pos, host, lh); pos += lh;
+    memcpy(https_req + pos, c, lc); pos += lc;
+    https_req[pos] = '\0';
+    int n = (int)pos;
+
+    int send_rc = tls13_write(&tls_conn, https_req, (size_t)n);
+    if (send_rc < 0) {
+        tls13_close(&tls_conn);
+        LOG_ERR("https tls13_write failed len=%d rc=%d\n", n, send_rc);
+        return (uint64_t)(int64_t)-1;
+    }
+    LOG_OK("https tls13_write sent=%d bytes rc=%d\n", n, send_rc);
+
+    static char raw[HTTP_RESP_MAX];
+    size_t total = 0;
+    uint32_t slices = timeout_ms / 50U;
+    if (slices == 0) slices = 1;
+
+    for (uint32_t i = 0; i < slices && total < sizeof(raw) - 1; i++) {
+        int r = tls13_read(&tls_conn, raw + total, sizeof(raw) - 1 - total, 50);
+        if (r > 0) {
+            total += (size_t)r;
+        } else if (r == 0) {
+            break;
+        } else {
+            LOG_WARN("https tls13_read error rc=%d after %llu bytes\n",
+                     r, (unsigned long long)total);
+            break;
+        }
+    }
+    tls13_close(&tls_conn);
+
+    if (total == 0) {
+        LOG_ERR("https recv 0 bytes within %ums (slices=%u)\n",
+                timeout_ms, slices);
+        return (uint64_t)(int64_t)-1;
+    }
+    raw[total] = '\0';
+    LOG_INFO("https recv total=%llu bytes\n", (unsigned long long)total);
+
+    int status = parse_http_status_code(raw, total);
+    if (status <= 0) {
+        LOG_WARN("https status parse failed on %llu bytes\n",
+                 (unsigned long long)total);
+    } else if (status >= 400) {
+        LOG_WARN("https response status=%d\n", status);
+    } else {
+        LOG_OK("https response status=%d\n", status);
+    }
+
+    if (req.status != NULL && status > 0) {
+        int32_t st = (int32_t)status;
+        if (!copy_to_user(req.status, &st, sizeof(st))) {
+            LOG_ERR("https copy_to_user(status) failed ptr=0x%llx\n",
+                    (unsigned long long)(uintptr_t)req.status);
+            return ERR_BAD_PTR;
+        }
+    }
+
+    const char *body = NULL;
+    for (size_t i = 0; i + 3 < total; i++) {
+        if (raw[i] == '\r' && raw[i + 1] == '\n' &&
+            raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+            body = raw + i + 4;
+            break;
+        }
+    }
+    if (!body) {
+        LOG_ERR("https missing CRLFCRLF header end in %llu bytes\n",
+                (unsigned long long)total);
+        return (uint64_t)(int64_t)-1;
+    }
+
+    size_t blen = (size_t)((raw + total) - body);
+    size_t max_copy = (size_t)req.out_cap - 1;
+    if (blen > max_copy) {
+        LOG_WARN("https body truncated from %llu to %llu bytes\n",
+                 (unsigned long long)blen, (unsigned long long)max_copy);
+        blen = max_copy;
+    }
+
+    if (!copy_to_user(req.out_body, body, blen)) {
+        LOG_ERR("https copy_to_user(out_body) failed ptr=0x%llx len=%llu\n",
+                (unsigned long long)(uintptr_t)req.out_body,
+                (unsigned long long)blen);
+        return ERR_BAD_PTR;
+    }
+    char nul = '\0';
+    if (!copy_to_user(req.out_body + blen, &nul, 1)) {
+        LOG_ERR("https copy_to_user(NUL) failed\n");
+        return ERR_BAD_PTR;
+    }
+
+    LOG_OK("https complete body_len=%llu status=%d\n",
+           (unsigned long long)blen, status);
+    return (uint64_t)blen;
+}
+
 static inline uint64_t handle_net(registers_t *regs) {
     static const uint8_t gateway_mac[6] = {
         0x52, 0x55, 0x0A, 0x00, 0x02, 0x02
@@ -602,6 +879,9 @@ static inline uint64_t handle_net(registers_t *regs) {
              (unsigned long long)regs->r10);
 
     switch (regs->rdi) {
+        case NET_HTTPS_GET:
+            return net_https_get(regs, gateway_mac);
+        
         case NET_HTTP_GET: {
             uint32_t timeout_ms = (uint32_t)regs->rdx;
             if (timeout_ms == 0 || timeout_ms > NET_TIMEOUT_LIMIT_MS) {
@@ -962,6 +1242,7 @@ static inline uint64_t handle_net(registers_t *regs) {
 }
 extern int run(char* filename, size_t file_size, int argc, char** argv);
 extern int create(char* filename, size_t file_size, int argc, char** argv);
+
 
 static inline uint64_t handle_proc(registers_t *regs) {
     uint64_t op = regs->rdi;

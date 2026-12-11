@@ -210,7 +210,80 @@ static inline int http_fetch(const char *host, uint16_t port, const char *path,
     int n = http_get_link(url, out_body, out_cap, timeout_ms, &status);
     if (n < 0) return -1;
     if (status > 0) {
-        
+
+    }
+    return n;
+}
+
+static inline int https_get_link(const char *url, char *out_body, size_t out_cap,
+                               uint32_t timeout_ms, int *out_status) {
+    if (!url || !out_body || out_cap < 2 || timeout_ms == 0) return -1;
+
+    int32_t status_code = -1;
+    doge_http_req_t req = {
+        .url      = url,
+        .out_body = out_body,
+        .out_cap  = (uint64_t)out_cap,
+        .status   = out_status ? &status_code : NULL,
+    };
+
+    uint64_t res = root_net(NET_HTTPS_GET, &req, (uint64_t)timeout_ms);
+    if (doge_is_err(res)) return -1;
+    if (out_status) *out_status = (int)status_code;
+    return (int)res;
+}
+
+static inline int https_fetch(const char *host, uint16_t port, const char *path,
+                              char *out_body, size_t out_cap,
+                              uint32_t timeout_ms) {
+    if (!host || !*host || port == 0 || !path || !out_body || out_cap < 2 ||
+        timeout_ms == 0) {
+        return -1;
+    }
+
+    char url[512];
+    size_t pos = 0;
+    const char *prefix = "https://";
+    size_t plen = strlen(prefix);
+    size_t hlen = strlen(host);
+    const char *p = (*path == '/') ? path : "/";
+    size_t xlen = (*path == '/') ? strlen(path) : 1;
+    const char *tail = (*path == '/' || !*path) ? "" : path;
+    size_t tlen = strlen(tail);
+
+    char port_str[8];
+    int p_idx = 0;
+    if (port != 443) {
+        uint16_t v = port;
+        char rev[8];
+        int r = 0;
+        while (v > 0) {
+            rev[r++] = (char)('0' + (v % 10));
+            v /= 10;
+        }
+        port_str[p_idx++] = ':';
+        while (r > 0) port_str[p_idx++] = rev[--r];
+    }
+    port_str[p_idx] = '\0';
+
+    if (plen + hlen + (size_t)p_idx + xlen + tlen >= sizeof(url)) {
+        return -1;
+    }
+
+    memcpy(url + pos, prefix, plen); pos += plen;
+    memcpy(url + pos, host, hlen); pos += hlen;
+    memcpy(url + pos, port_str, (size_t)p_idx); pos += (size_t)p_idx;
+    memcpy(url + pos, p, xlen); pos += xlen;
+    if (tlen > 0) {
+        memcpy(url + pos, tail, tlen); pos += tlen;
+    }
+    url[pos] = '\0';
+
+    int status = -1;
+    int n = https_get_link(url, out_body, out_cap, timeout_ms, &status);
+    if (n < 0) return -1;
+    if (status > 0) {
+
     }
     return n;
 }

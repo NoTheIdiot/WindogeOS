@@ -87,22 +87,36 @@ static void copy_trimmed(const char *src, char *dst, size_t dst_cap) {
     dst[len] = '\0';
 }
 
-static bool build_target_url(const char *raw_arg, char *out_url, size_t out_cap) {
+static bool build_target_url(const char *raw_arg, char *out_url, size_t out_cap,
+                             bool *out_is_https) {
     char cleaned[HTTP_URL_BUF_CAP];
     copy_trimmed(raw_arg, cleaned, sizeof(cleaned));
-    if (!cleaned[0] || !out_url || out_cap < 2) {
+    if (!cleaned[0] || !out_url || out_cap < 2 || !out_is_https) {
         return false;
     }
 
-    const char *scheme = "http://";
-    size_t scheme_len = strlen(scheme);
+    const char *http_scheme  = "http://";
+    const char *https_scheme = "https://";
+    size_t http_len  = strlen(http_scheme);
+    size_t https_len = strlen(https_scheme);
 
-    if (strncmp(cleaned, scheme, scheme_len) == 0) {
+    if (strncmp(cleaned, https_scheme, https_len) == 0) {
         size_t len = strlen(cleaned);
         if (len >= out_cap) {
             return false;
         }
         memcpy(out_url, cleaned, len + 1);
+        *out_is_https = true;
+        return true;
+    }
+
+    if (strncmp(cleaned, http_scheme, http_len) == 0) {
+        size_t len = strlen(cleaned);
+        if (len >= out_cap) {
+            return false;
+        }
+        memcpy(out_url, cleaned, len + 1);
+        *out_is_https = false;
         return true;
     }
 
@@ -122,6 +136,16 @@ static bool build_target_url(const char *raw_arg, char *out_url, size_t out_cap)
         memcpy(ip_only, host_part, ip_len);
         ip_only[ip_len] = '\0';
         (void)is_valid_ipv4_str(ip_only);
+    }
+
+    const char *scheme = http_scheme;
+    size_t scheme_len = http_len;
+    if (colon && strcmp(colon + 1, "443") == 0) {
+        scheme = https_scheme;
+        scheme_len = https_len;
+        *out_is_https = true;
+    } else {
+        *out_is_https = false;
     }
 
     const char *suffix = slash ? slash : "/";
@@ -166,7 +190,8 @@ void _start(int argc, char **argv) {
     }
 
     char target_url[HTTP_URL_BUF_CAP];
-    if (!build_target_url(argv[1], target_url, sizeof(target_url))) {
+    bool is_https = false;
+    if (!build_target_url(argv[1], target_url, sizeof(target_url), &is_https)) {
         printf("http: invalid target '%s'\n", argv[1]);
         print_usage();
         doge_exit();
@@ -175,15 +200,19 @@ void _start(int argc, char **argv) {
 
     static char body[HTTP_BODY_CAP];
     int status = -1;
-    int bytes = http_get_link(target_url, body, sizeof(body), timeout_ms, &status);
+    int bytes = is_https
+        ? https_get_link(target_url, body, sizeof(body), timeout_ms, &status)
+        : http_get_link(target_url, body, sizeof(body), timeout_ms, &status);
     if (bytes < 0) {
-        printf("http: request failed for '%s'\n", target_url);
+        printf("%s: request failed for '%s'\n",
+               is_https ? "https" : "http", target_url);
         doge_exit();
         return;
     }
 
     if (status > 0) {
-        printf("HTTP %d (%d bytes)\n", status, bytes);
+        printf("%s %d (%d bytes)\n",
+               is_https ? "HTTPS" : "HTTP", status, bytes);
     } else {
         printf("Received %d bytes\n", bytes);
     }

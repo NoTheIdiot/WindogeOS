@@ -65,7 +65,8 @@ enum {
     NET_TCP_RECV    = 0x04,
     NET_TCP_CLOSE   = 0x05,
     NET_DNS_RESOLVE = 0x06,
-    NET_HTTP_GET    = 0x07
+    NET_HTTP_GET    = 0x07,
+    NET_HTTPS_GET   = 0x08
 };
 
 enum {
@@ -541,6 +542,13 @@ static inline uint64_t root_net(uint32_t opcode, ...) {
                             port, timeout_ms);
             break;
         }
+        case NET_HTTPS_GET: {
+            const doge_http_req_t *req = va_arg(args, const doge_http_req_t *);
+            uint64_t timeout_ms = va_arg(args, uint64_t);
+            ret = syscall_3(NET, NET_HTTPS_GET, (uint64_t)req, timeout_ms);
+            break;
+        }
+
         case NET_TCP_SEND: {
             const void *buffer = va_arg(args, const void *);
             uint64_t length = va_arg(args, uint64_t);

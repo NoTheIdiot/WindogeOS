@@ -947,4 +947,104 @@ void         smp_send_ipi(uint32_t target_lapic_id, uint8_t vector);
 void         spin_lock(spinlock_t *lock);
 void         spin_unlock(spinlock_t *lock);
 
+#define TLS13_CT_CHANGE_CIPHER_SPEC  20u
+#define TLS13_CT_ALERT               21u
+#define TLS13_CT_HANDSHAKE           22u
+#define TLS13_CT_APPLICATION_DATA    23u
+
+#define TLS13_VER_1_2_WIRE           0x0303u
+#define TLS13_VER_1_3_EXT            0x0304u
+
+#define TLS13_HS_CLIENT_HELLO        1u
+#define TLS13_HS_SERVER_HELLO        2u
+#define TLS13_HS_ENCRYPTED_EXT       8u
+#define TLS13_HS_CERTIFICATE         11u
+#define TLS13_HS_CERTIFICATE_VERIFY  15u
+#define TLS13_HS_FINISHED            20u
+
+#define TLS13_CIPHER_AES_128_GCM_SHA256       0x1301u
+#define TLS13_CIPHER_AES_256_GCM_SHA384       0x1302u
+#define TLS13_CIPHER_CHACHA20_POLY1305_SHA256 0x1303u
+
+#define TLS13_MAX_FRAGMENT_LEN       16384u
+#define TLS13_MAX_RECORD_WIRE        (16384u + 256u)
+#define TLS13_HASH_MAX_LEN           48u
+#define TLS13_KEY_MAX_LEN            32u
+#define TLS13_IV_MAX_LEN             12u
+
+typedef enum {
+    TLS13_STATE_INIT = 0,
+    TLS13_STATE_WAIT_SH,
+    TLS13_STATE_WAIT_EE,
+    TLS13_STATE_WAIT_CERT,
+    TLS13_STATE_WAIT_CV,
+    TLS13_STATE_WAIT_SF,
+    TLS13_STATE_CONNECTED,
+    TLS13_STATE_CLOSED,
+    TLS13_STATE_ERROR
+} tls13_state_t;
+
+typedef struct {
+    uint8_t key[TLS13_KEY_MAX_LEN];
+    uint8_t iv[TLS13_IV_MAX_LEN];
+    uint64_t seq;
+    size_t key_len;
+    size_t iv_len;
+    bool active;
+} tls13_traffic_key_t;
+
+typedef struct {
+    tls13_state_t state;
+    uint16_t cipher_suite;
+    size_t hash_len;
+
+    tls13_traffic_key_t c_hs;
+    tls13_traffic_key_t s_hs;
+    tls13_traffic_key_t c_app;
+    tls13_traffic_key_t s_app;
+
+    uint8_t transcript_hash[TLS13_HASH_MAX_LEN];
+    uint8_t client_x25519_priv[32];
+    uint8_t client_x25519_pub[32];
+
+    uint8_t rx_buf[TLS13_MAX_RECORD_WIRE + 64u];
+    size_t rx_len;
+} tls13_conn_t;
+
+void tls13_crypto_random(uint8_t *out, size_t len);
+bool tls13_crypto_x25519_keypair(uint8_t priv[32], uint8_t pub[32]);
+bool tls13_crypto_x25519_shared(uint8_t shared[32], const uint8_t priv[32], const uint8_t peer_pub[32]);
+
+bool tls13_crypto_hkdf_extract(uint16_t cipher_suite,
+                               const uint8_t *salt, size_t salt_len,
+                               const uint8_t *ikm, size_t ikm_len,
+                               uint8_t *out_prk, size_t *out_len);
+
+bool tls13_crypto_hkdf_expand_label(uint16_t cipher_suite,
+                                    const uint8_t *secret, size_t secret_len,
+                                    const char *label,
+                                    const uint8_t *context, size_t context_len,
+                                    uint8_t *out, size_t out_len);
+
+bool tls13_crypto_transcript_hash(uint16_t cipher_suite,
+                                  const uint8_t *transcript, size_t transcript_len,
+                                  uint8_t *out_hash, size_t *out_len);
+
+bool tls13_crypto_aead_encrypt(const tls13_traffic_key_t *tk,
+                               uint8_t inner_content_type,
+                               const uint8_t *plain, size_t plain_len,
+                               const uint8_t *aad, size_t aad_len,
+                               uint8_t *out_cipher, size_t *out_cipher_len);
+
+bool tls13_crypto_aead_decrypt(const tls13_traffic_key_t *tk,
+                               const uint8_t *cipher, size_t cipher_len,
+                               const uint8_t *aad, size_t aad_len,
+                               uint8_t *out_plain_and_type, size_t *out_len);
+
+bool tls13_connect(tls13_conn_t *conn, const uint8_t dst_ip[4], const uint8_t dst_mac[6],
+                   uint16_t dst_port, const char *sni, uint32_t timeout_ms);
+int  tls13_write(tls13_conn_t *conn, const void *data, size_t len);
+int  tls13_read(tls13_conn_t *conn, void *buf, size_t cap, uint32_t timeout_ms);
+void tls13_close(tls13_conn_t *conn);
+
 #endif
