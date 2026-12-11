@@ -7,6 +7,24 @@
 #include <limine.h>
 #include "inter.h"
 
+extern volatile struct limine_memmap_request memmap_request;
+
+uint64_t heap_pointer = USER_START;
+
+extern mount_t exfat_vol;
+extern uint64_t kernel_program_launcher_rsp;
+extern uint64_t kernel_program_launcher_rflags;
+__attribute__((noreturn)) extern void syscall_exit_to_launcher(void);
+extern void syscall_entry(void);
+
+uint8_t syscall_stack[65536] __attribute__((aligned(16)));
+per_cpu_data_t bsp_cpu_data;
+bool cpu_supports_nx;
+bool cpu_supports_rdrand;
+
+ipc_slot_t g_ipc_slot = {0};
+int last_exit_code = 0;
+
 static inline uint64_t handle_text(registers_t *regs) {
     uint64_t op = regs->rdi;
 
