@@ -995,21 +995,57 @@ typedef struct {
 
 typedef struct {
     tls13_state_t state;
+
     uint16_t cipher_suite;
     size_t hash_len;
 
     tls13_traffic_key_t c_hs;
     tls13_traffic_key_t s_hs;
+
     tls13_traffic_key_t c_app;
     tls13_traffic_key_t s_app;
 
-    uint8_t transcript_hash[TLS13_HASH_MAX_LEN];
+    uint8_t transcript_hash[32];
+
     uint8_t client_x25519_priv[32];
     uint8_t client_x25519_pub[32];
+
+    uint8_t server_x25519_pub[32];
+    uint8_t shared_secret[32];
+
+    uint8_t early_secret[32];
+    uint8_t handshake_secret[32];
+    uint8_t master_secret[32];
+
+    uint8_t client_hs_secret[32];
+    uint8_t server_hs_secret[32];
+
+    uint8_t client_app_secret[32];
+    uint8_t server_app_secret[32];
 
     uint8_t rx_buf[TLS13_MAX_RECORD_WIRE + 64u];
     size_t rx_len;
 } tls13_conn_t;
+
+typedef struct {
+    uint32_t h[8];
+    uint64_t total_len;
+
+    uint8_t buffer[64];
+    size_t buffer_used;
+} sha256_ctx_t;
+
+typedef struct {
+    sha256_ctx_t inner;
+    sha256_ctx_t outer;
+} hmac_sha256_ctx_t;
+
+#define TLS13_TRANSCRIPT_MAX 65536
+
+typedef struct {
+    uint8_t data[TLS13_TRANSCRIPT_MAX];
+    size_t len;
+} tls13_transcript_t;
 
 void tls13_crypto_random(uint8_t *out, size_t len);
 bool tls13_crypto_x25519_keypair(uint8_t priv[32], uint8_t pub[32]);
