@@ -645,6 +645,9 @@ typedef struct {
     uint8_t  osabi;
     uint64_t min_vaddr;
     uint64_t max_vaddr;
+    uint64_t cr3;
+    uint64_t parent_cr3;
+    bool owns_pml4;
 } elf_process_t;
 
 #define USER_STACK_TOP   0x00007FFFFFF00000ULL
