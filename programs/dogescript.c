@@ -194,15 +194,14 @@ void _start(int argc, char **argv) {
 
     if (argc < 2) {
         printf("Usage: dogescript <file.doge>\n");
-        proc_exit_now();
-        return;
+        doge_exit();
     }
 
     FILE *f = fopen(argv[1], "r");
 
     if (!f) {
         printf("Cannot open: %s\n", argv[1]);
-        proc_exit_now();
+        doge_exit();
         return;
     }
 
