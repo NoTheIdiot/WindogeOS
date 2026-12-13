@@ -554,15 +554,16 @@ void windoge(void) {
     sti();
 
     users_init();
-    while (true) {
-        if (!fs_exists(WINDOGE_CONFIG_PATH)) {
-            create_account_setup();
-            reboot();
-        }
-        login_screen();
+    
+    if (!fs_exists(WINDOGE_CONFIG_PATH)) {
+        create_account_setup();
+        reboot();
+    }
+    login_screen();
 
-        run("/system/dogeshell", 65536, 0, NULL);
-    }  
+    while (true) {
+        run("/system/start", 65536, 0, NULL);
+    }
 
     halt();
 }

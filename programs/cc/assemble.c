@@ -848,6 +848,14 @@ static void emit_instruction(Assembler *as, char *line) {
     return;
   }
 
+    if (!strncmp(line, "pause", 5) && (line[5] == '\0' || isspace((unsigned char)line[5]))) {
+        if (count != 0)
+        error("assembler: pause takes no operands");
+        emit8(as, 0xf3);
+        emit8(as, 0x90);
+        return;
+    }
+
   if (!strcmp(base, "addss") || !strcmp(base, "addsd") ||
       !strcmp(base, "subss") || !strcmp(base, "subsd") ||
       !strcmp(base, "mulss") || !strcmp(base, "mulsd") ||
