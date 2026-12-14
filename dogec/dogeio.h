@@ -7,10 +7,16 @@
 #include "string.h"
 #include "root.h"
 
-#define KEY_RIGHT 0x80
-#define KEY_LEFT  0x81
-#define KEY_DOWN  0x82
-#define KEY_UP    0x83
+#define KEY_INSERT  0x8C
+#define KEY_HOME    0x8D
+#define KEY_PGUP    0x8E
+#define KEY_DEL     0x8F
+#define KEY_END     0x90
+#define KEY_PGDN    0x91
+#define KEY_RIGHT   0x92
+#define KEY_LEFT    0x93
+#define KEY_DOWN    0x94
+#define KEY_UP      0x95
 #define KEY_F1    0x84
 #define KEY_F2    0x85
 
