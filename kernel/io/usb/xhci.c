@@ -55,6 +55,8 @@ typedef struct {
     uint8_t  buttons;
 } hid_mouse_state_t;
 
+static uint32_t g_key_repeat_tick[256];
+static bool     g_key_held[256];
 xhci_ctrl_t       g_xhci;
 usb_device_t      g_kbd_dev;
 usb_device_t      g_mouse_dev;
@@ -635,36 +637,59 @@ void hid_process_kbd_report_ex(const uint8_t *rpt, uint16_t len) {
     uint8_t max_keys = (len > 8u) ? 8u : (uint8_t)(len - 2u);
     if (max_keys > 6u) max_keys = 6u;
 
-    for (uint8_t i = 0u; i < max_keys; i++) {
-        uint8_t raw_code = rpt[2u + i];
-        if (raw_code == 0u || raw_code == 1u) continue;
+    bool current_keys[256] = {0};
+    uint64_t now = apic_ticks();
 
-        bool already = false;
-        for (uint8_t j = 0u; j < 6u; j++) {
-            if (g_prev_keys[j] == raw_code) {
-                already = true;
-                break;
-            }
+    for (uint8_t i = 0; i < max_keys; i++) {
+        uint8_t raw_code = rpt[2u + i];
+
+        if (raw_code == 0u || raw_code == 1u)
+            continue;
+
+        current_keys[raw_code] = true;
+
+        bool emit = false;
+
+        if (!g_key_held[raw_code]) {
+            g_key_held[raw_code] = true;
+            g_key_repeat_tick[raw_code] = now + 500;
+            emit = true;
+        } else if (now >= g_key_repeat_tick[raw_code]) {
+            g_key_repeat_tick[raw_code] = now + 33;
+            emit = true;
         }
 
-        if (!already) {
-            if (raw_code == 0x39u) {
-                g_kbd_state.caps_lock = !g_kbd_state.caps_lock;
-                continue;
+        if (!emit)
+            continue;
+
+        if (raw_code == 0x39u) {
+            g_kbd_state.caps_lock = !g_kbd_state.caps_lock;
+            continue;
+        }
+
+        uint8_t effective = hid_apply_fn_layer(raw_code, g_kbd_state.fn);
+
+        if (effective != 0u) {
+            char ch = hid_usage_to_ascii_ex(
+                effective,
+                g_kbd_state.shift,
+                g_kbd_state.caps_lock);
+
+            if (g_kbd_state.ctrl && ch >= 'a' && ch <= 'z') {
+                ch = (char)(ch - 'a' + 1);
             }
-            uint8_t effective = hid_apply_fn_layer(raw_code, g_kbd_state.fn);
-            if (effective != 0u) {
-                char ch = hid_usage_to_ascii_ex(effective, g_kbd_state.shift, g_kbd_state.caps_lock);
-                if (g_kbd_state.ctrl && ch >= 'a' && ch <= 'z') {
-                    ch = (char)(ch - 'a' + 1);
-                }
-                if (ch) key_push(ch);
+
+            if (ch) {
+                key_push(ch);
             }
         }
     }
 
-    for (int i = 0; i < 6; i++) {
-        g_prev_keys[i] = (i < (int)max_keys) ? rpt[2 + i] : 0u;
+    for (uint32_t usage = 0; usage < 256u; usage++) {
+        if (g_key_held[usage] && !current_keys[usage]) {
+            g_key_held[usage] = false;
+            g_key_repeat_tick[usage] = 0;
+        }
     }
 }
 
@@ -1076,6 +1101,11 @@ int init_keyboard(void) {
     g_prev_mouse_buttons = 0;
     g_kbd_state = (hid_kbd_state_t){0};
     g_mouse_state = (hid_mouse_state_t){0};
+
+    for (int i = 0; i < 256; i++) {
+        g_key_held[i] = false;
+        g_key_repeat_tick[i] = 0;
+    }
 
     for (uint32_t port = 1u; port <= g_xhci.max_ports; port++) {
         if (xhci_reset_port(&g_xhci, port)) {

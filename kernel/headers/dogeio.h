@@ -74,6 +74,7 @@ void wait_for_next(void);
 void init_gdt_tss(void);
 void init_idt(void);
 void init_fpu(void);
+uint64_t apic_ticks(void);
 bool init_apic(void);
 bool init_apic_timer(uint8_t vector, uint32_t initial_count);
 void apic_tick(void);

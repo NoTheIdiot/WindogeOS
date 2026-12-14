@@ -204,6 +204,10 @@ void apic_tick(void) {
     apic_eoi();
 }
 
+uint64_t apic_ticks(void) {
+    return ticks;
+}
+
 void sleep_ms(uint64_t ms) {
     if (lapic_base == 0 || ms == 0) {
         return;
