@@ -1,0 +1,3 @@
+Welcome to WindogeOS v0.4-Beta2!
+Type 'help' in dogeshell to list commands.
+Edit /data/start_message.txt to edit this message.

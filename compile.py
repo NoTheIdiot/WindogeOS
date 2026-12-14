@@ -753,7 +753,7 @@ def exfat_name_hash(name):
 def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
                              include_cc_test, ARCHITECTURE):
     shell(["mkfs.exfat", "-n", "WINDOGEOS", partition_path],
-                env=os.environ.copy())
+          env=os.environ.copy())
 
     image = bytearray(open(partition_path, "rb").read())
     sector_size = 1 << image[108]
@@ -774,6 +774,31 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
     def write_cluster(cluster, data):
         start = cluster_offset(cluster)
         image[start:start + len(data)] = data
+
+    def entry_set_checksum(entries):
+        checksum = 0
+        for idx, b in enumerate(entries):
+            if idx in (2, 3):
+                continue
+            checksum = ((checksum << 15) | (checksum >> 1)) & 0xFFFF
+            checksum = (checksum + b) & 0xFFFF
+        return checksum
+
+    def update_directory_lengths(dir_cluster, extra_bytes):
+        current = dir_cluster
+        visited = set()
+        while 2 <= current < 0xFFFFFFF7 and current not in visited:
+            visited.add(current)
+            data = bytearray(read_cluster(current))
+            for offset in range(0, cluster_size, 32):
+                if data[offset] == 0xC0:
+                    old_len = struct.unpack_from("<Q", data, offset + 8)[0]
+                    new_len = old_len + extra_bytes
+                    struct.pack_into("<Q", data, offset + 8, new_len)
+                    struct.pack_into("<Q", data, offset + 24, new_len)
+                    write_cluster(current, data)
+                    return
+            current = struct.unpack_from("<I", image, fat_offset + current * 4)[0]
 
     def find_free_cluster():
         root_data = read_cluster(root_cluster)
@@ -813,6 +838,30 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
                                                  fat_offset + current * 4)[0]
                 return cluster_index + 2
         raise RuntimeError("exFAT partition has no free clusters")
+
+    def _exfat_entry_set_checksum(entries: bytes | bytearray) -> int:
+        checksum = 0
+        for idx, b in enumerate(entries):
+            if idx in (2, 3):
+                continue
+            checksum = ((checksum << 15) | (checksum >> 1)) & 0xFFFF
+            checksum = (checksum + b) & 0xFFFF
+        return checksum
+
+
+    def _update_stream_data_lengths(dir_cluster: int, new_data_length: int) -> None:
+        current = dir_cluster
+        visited = set()
+        while 2 <= current < 0xFFFFFFF7 and current not in visited:
+            visited.add(current)
+            data = bytearray(read_cluster(current))
+            for offset in range(0, cluster_size, 32):
+                if data[offset] == 0xC0:
+                    struct.pack_into("<Q", data, offset + 8, new_data_length)
+                    struct.pack_into("<Q", data, offset + 24, new_data_length)
+                    write_cluster(current, data)
+                    return
+            current = struct.unpack_from("<I", image, fat_offset + current * 4)[0]
 
     def add_entry(directory_cluster, entries, size_hint=0):
         if len(entries) % 32 != 0:
@@ -858,79 +907,83 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
         new_data = bytearray(read_cluster(new_cluster))
         new_data[0:len(entries)] = entries
         write_cluster(new_cluster, new_data)
+        if directory_cluster != root_cluster:
+            update_directory_lengths(directory_cluster, cluster_size)
 
-    def add_directory(directory_cluster, name):
-        name_utf16 = name.encode("utf-16le")
-        name_length = len(name_utf16) // 2
-        cluster = find_free_cluster()
-        write_cluster(cluster, bytearray(cluster_size))
-        struct.pack_into("<I", image, fat_offset + cluster * 4, 0xffffffff)
+    def build_entry_set(name, attr, first_cluster, data_length):
+        name_units = name.encode("utf-16le")
+        name_length = len(name_units) // 2
+        name_slots = max(1, (name_length + 14) // 15)
+        entries_needed = 2 + name_slots
 
-        entries = bytearray(4 * 32)
+        entries = bytearray(entries_needed * 32)
         entries[0] = 0x85
-        entries[1] = 2
-        entries[2:4] = b"\0\0"
-        struct.pack_into("<H", entries, 4, 0x0010)
-        entries[32] = 0xc0
-        entries[33] = 0x03
+        entries[1] = entries_needed - 1
+        struct.pack_into("<H", entries, 4, attr)
+
+        entries[32] = 0xC0
+        entries[33] = 0x01  # AllocationPossible; follow FAT chain
         entries[34] = 0
         entries[35] = name_length
         struct.pack_into("<H", entries, 36, exfat_name_hash(name))
-        struct.pack_into("<Q", entries, 40, cluster_size)
-        struct.pack_into("<I", entries, 52, cluster)
-        struct.pack_into("<Q", entries, 56, cluster_size)
-        entries[64] = 0xc1
-        entries[65] = 0x00
-        name_units = name.encode("utf-16le")
-        for index in range(0, min(len(name_units), 30), 2):
-            code = struct.unpack_from("<H", name_units, index)[0]
-            struct.pack_into("<H", entries, 66 + index, code)
+        struct.pack_into("<Q", entries, 40, data_length)
+        struct.pack_into("<I", entries, 52, first_cluster)
+        struct.pack_into("<Q", entries, 56, data_length)
+
+        for slot_idx in range(name_slots):
+            entry_offset = (2 + slot_idx) * 32
+            entries[entry_offset] = 0xC1
+            entries[entry_offset + 1] = 0x00
+            chunk_start = slot_idx * 30
+            chunk = name_units[chunk_start:chunk_start + 30]
+            for i in range(0, len(chunk), 2):
+                code = struct.unpack_from("<H", chunk, i)[0]
+                struct.pack_into("<H", entries, entry_offset + 2 + i, code)
+
+        struct.pack_into("<H", entries, 2, entry_set_checksum(entries))
+        return entries
+
+    def add_directory(directory_cluster, name):
+        cluster = find_free_cluster()
+        write_cluster(cluster, bytearray(cluster_size))
+        struct.pack_into("<I", image, fat_offset + cluster * 4, 0xFFFFFFFF)
+        entries = build_entry_set(name, 0x0010, cluster, cluster_size)
         add_entry(directory_cluster, entries)
         return cluster
 
     def add_file(directory_cluster, name, source):
-        data = open(source, "rb").read()
-        cluster_count_needed = (len(data) + cluster_size - 1) // cluster_size
-        if cluster_count_needed == 0:
-            cluster_count_needed = 1
+        with open(source, "rb") as f:
+            data = f.read()
+        cluster_count_needed = max(1, (len(data) + cluster_size - 1) // cluster_size)
         first_cluster = find_free_cluster()
         cluster = first_cluster
         for index in range(cluster_count_needed):
             chunk = data[index * cluster_size:(index + 1) * cluster_size]
             write_cluster(cluster, chunk + b"\0" * (cluster_size - len(chunk)))
-            struct.pack_into("<I", image, fat_offset + cluster * 4,
-                             0xffffffff)
+            struct.pack_into("<I", image, fat_offset + cluster * 4, 0xFFFFFFFF)
             if index + 1 < cluster_count_needed:
                 next_cluster = find_free_cluster()
-                struct.pack_into("<I", image, fat_offset + cluster * 4,
-                                 next_cluster)
+                struct.pack_into("<I", image, fat_offset + cluster * 4, next_cluster)
                 cluster = next_cluster
 
-        name_units = name.encode("utf-16le")
-        name_length = len(name_units) // 2
-        entries_needed = 3
-        entries = bytearray(entries_needed * 32)
-        entries[0] = 0x85
-        entries[1] = entries_needed - 1
-        struct.pack_into("<H", entries, 4, 0x0020)
-        entries[32] = 0xc0
-        entries[33] = 0x03
-        entries[35] = name_length
-        struct.pack_into("<H", entries, 36, exfat_name_hash(name))
-        struct.pack_into("<Q", entries, 40, len(data))
-        struct.pack_into("<I", entries, 52, first_cluster)
-        struct.pack_into("<Q", entries, 56, len(data))
-        entries[64] = 0xc1
-        entries[65] = 0x00
-        for index in range(0, min(len(name_units), 30), 2):
-            code = struct.unpack_from("<H", name_units, index)[0]
-            struct.pack_into("<H", entries, 66 + index, code)
+        entries = build_entry_set(name, 0x0020, first_cluster, len(data))
         add_entry(directory_cluster, entries)
+
+    def inject_host_tree(parent_cluster, host_path):
+        for entry in sorted(os.listdir(host_path)):
+            src = os.path.join(host_path, entry)
+
+            if os.path.isdir(src):
+                child_cluster = add_directory(parent_cluster, entry)
+                inject_host_tree(child_cluster, src)
+            elif os.path.isfile(src):
+                add_file(parent_cluster, entry, src)
 
     directories = {
         "programs": add_directory(root_cluster, "programs"),
         "system": add_directory(root_cluster, "system"),
         "users": add_directory(root_cluster, "users"),
+        "data": add_directory(root_cluster, "data"),
     }
     directories["include"] = add_directory(directories["programs"], "include")
     directories["libc"] = add_directory(directories["programs"], "libc")
@@ -957,9 +1010,13 @@ def inject_exfat_file_system(partition_path, user_binaries, system_binaries,
         add_file(directories["libc"], "libc.o", libc_obj)
     add_file(directories["libc"], "libc.c", os.path.join("dogec", "stdlib.c"))
 
+    host_data_dir = os.path.abspath(os.path.join("programs", "data"))
+    if os.path.isdir(host_data_dir):
+        print(f"[DATA] Injecting {host_data_dir} -> /data")
+        inject_host_tree(directories["data"], host_data_dir)
+
     with open(partition_path, "wb") as partition_file:
         partition_file.write(image)
-
 
 def generate_hdd_image(include_cc_test=False):
     obj_dir = compile_kernel_binary()
