@@ -1,0 +1,6 @@
+# This is WindogeOS start script for the init program (P1)
+# Show the starting message
+out /data/start_message.txt
+
+# Start the shell
+spawn /system/dogeshell
