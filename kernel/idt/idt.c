@@ -6,8 +6,8 @@
 #define IDT_STUB_COUNT    49
 #define IDT_KERNEL_CS     0x08
 
-#define IDT_GATE_KERN_INT 0x8E  /* DPL = 0 */
-#define IDT_GATE_USER_INT 0xEE  /* DPL = 3 */
+#define IDT_GATE_KERN_INT 0x8E
+#define IDT_GATE_USER_INT 0xEE
 
 typedef struct __attribute__((packed)) {
     uint16_t offset_low;
@@ -43,6 +43,8 @@ static idtr_t      idtr;
 extern uint64_t isr_stub_table[IDT_STUB_COUNT];
 extern void idt_load(const idtr_t *idtr_ptr);
 __attribute__((noreturn)) extern void syscall_exit_to_launcher(void);
+
+extern int demand_page_fault_handler(uint64_t cr2, uint64_t err_code);
 
 static inline uint64_t read_cr2(void) {
     uint64_t val = 0;
@@ -87,8 +89,7 @@ static void print_exception_name(uint64_t vector) {
     }
 }
 
-static void print_page_fault_details(uint64_t err) {
-    uint64_t cr2 = read_cr2();
+static void print_page_fault_details(uint64_t cr2, uint64_t err) {
     printf("  CR2: 0x%lx\n", cr2);
     sprintf("  CR2: 0x%lx\n", cr2);
 
@@ -123,6 +124,14 @@ interrupt_frame_t *isr_common_handler(interrupt_frame_t *frame) {
         return frame;
     }
 
+    uint64_t pf_cr2 = 0;
+    if (frame->vector == 14) {
+        pf_cr2 = read_cr2();
+        if (demand_page_fault_handler(pf_cr2, frame->error_code) == 0) {
+            return frame;
+        }
+    }
+
     bool is_user = (frame->cs & 3ULL) != 0;
     print_exception_name(frame->vector);
 
@@ -135,7 +144,7 @@ interrupt_frame_t *isr_common_handler(interrupt_frame_t *frame) {
             frame->rip, frame->rsp, frame->cs, frame->error_code, frame->rflags);
 
     if (frame->vector == 14) {
-        print_page_fault_details(frame->error_code);
+        print_page_fault_details(pf_cr2, frame->error_code);
     }
 
     if (is_user && frame->vector < 32) {
