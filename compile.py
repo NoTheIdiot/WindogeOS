@@ -766,7 +766,7 @@ def run_code_check() -> int:
     dumps: list[tuple[str, str]] = []
     seen_dumps: set[tuple[str, str]] = set()
 
-    print(f"+ {analyzer_cc} --analyze across {len(targets)} C file(s)")
+    print(f"Running Clang Static Analyzer across {len(targets)} C file(s):")
     with tempfile.TemporaryDirectory(prefix="windoge_clang_sa_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         for idx, (src, group_flags) in enumerate(targets):
@@ -780,6 +780,7 @@ def run_code_check() -> int:
                 str(plist_out),
                 str(src),
             ]
+            print(f"+ {' '.join(cmd)}")
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             combined = f"{proc.stdout}\n{proc.stderr}"
 
