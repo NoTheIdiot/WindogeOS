@@ -3,6 +3,8 @@ name: OS Build CI
 on:
   push:
     branches: [ "main", "new" ]
+  pull_request:
+    branches: [ "main", "new" ]
 
 jobs:
   build:
@@ -10,7 +12,7 @@ jobs:
 
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v4.1.7
+      uses: actions/checkout@v4
 
     - name: Install Dependencies
       run: |
@@ -32,3 +34,32 @@ jobs:
           **/*.img
           **/*.iso
           **/*.bin
+
+  code-quality:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Install Free Static Analyzers
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cppcheck clang-tidy clang-format
+        pip install ruff
+
+    - name: Lint Python Build Scripts (Ruff)
+      run: |
+        ruff check .
+
+    - name: Static Analysis on C/C++ Kernel Code (Cppcheck)
+      run: |
+        cppcheck --enable=warning,style,performance,portability \
+          --suppress=missingIncludeSystem \
+          --error-exitcode=1 \
+          --inline-suppr \
+          .
+
+    - name: Check Code Formatting (Clang-Format)
+      run: |
+        find . -regex '.*\.\(c\|cpp\|h\|hpp\)' -exec clang-format --dry-run --Werror {} +
