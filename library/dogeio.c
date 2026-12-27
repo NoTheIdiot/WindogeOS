@@ -119,3 +119,5 @@ const fs_vtable fs = {
     .write = fs_write,
     .create = fs_create,
 };
+
+// power stuff

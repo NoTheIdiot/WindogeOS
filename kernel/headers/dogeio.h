@@ -978,4 +978,12 @@ int run(char* filename, size_t size, int argc, char** argv);
 void* kmalloc(size_t size);
 void kfree(void* ptr);
 
+// acpi functions
+typedef struct {
+    void (*reboot)(void);
+    void (*shutdown)(void);
+} acpi_table;
+
+extern const acpi_table acpi;
+
 #endif
