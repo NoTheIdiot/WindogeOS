@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 image_name = "WindogeOS-x86_64"
@@ -825,25 +826,26 @@ def run_code_check() -> int:
     err_count = sum(1 for sev, _ in dumps if sev == "error")
     warn_count = sum(1 for sev, _ in dumps if sev == "warning")
 
-    err_penalty = min(40.0, err_count * 5.0)
-    warn_penalty = min(35.0, warn_count * 1.5)
-    score = max(0, round(100 - err_penalty - warn_penalty))
+    err_penalty = min(Decimal("75.0"), Decimal(err_count) * Decimal("25.0"))
+    warn_penalty = min(Decimal("35.0"), Decimal(warn_count) * Decimal("1.5"))
+    raw_score = max(Decimal("0.0"), Decimal("100.0") - err_penalty - warn_penalty)
+    score = raw_score.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
 
-    if score >= 95:
-        category = "Clean / Healthy (95-100)"
-    elif score >= 75:
-        category = "Great / Alright (75-94)"
-    elif score >= 55:
-        category = "Something is going on (55-74)"
-    elif score >= 45:
-        category = "Needs a clean now (45-54)"
-    elif score >= 25:
-        category = "Please fix (25-44)"
+    if score >= Decimal("95.0"):
+        category = "Clean / Healthy (95.0-100.0)"
+    elif score >= Decimal("75.0"):
+        category = "Great / Alright (75.0-94.9)"
+    elif score >= Decimal("55.0"):
+        category = "Something is going on (55.0-74.9)"
+    elif score >= Decimal("45.0"):
+        category = "Needs a clean now (45.0-54.9)"
+    elif score >= Decimal("25.0"):
+        category = "Please fix (25.0-44.9)"
     else:
-        category = "OH GOD CLEAN IT NOW (0-24)"
+        category = "OH GOD CLEAN IT NOW (0.0-24.9)"
 
     print("\n=== code base checker of doom===")
-    print(f"Score:    {score}/100")
+    print(f"Score:    {score:.1f}/100.0")
     print(f"Category: {category}")
     print(f"Findings: error={err_count}, warning={warn_count} (total={len(dumps)})")
     print("Report:   warn.txt (severity + dump)")

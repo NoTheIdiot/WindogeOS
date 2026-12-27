@@ -128,4 +128,3 @@ void start_process(char* program, size_t size, int argc, char** argv) {
 void exit(void) {
     root_proc(PROC_EXIT);
 }
-
