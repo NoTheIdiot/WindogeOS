@@ -387,7 +387,7 @@ Booting WindogeOS, much wow.\n\
     fs.create("fish");
     fs.chdir("..");
 
-    //run("useless.elf", 262144, 0, NULL);
+    run("useless.elf", 262144, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
     sleep_ms(1000);

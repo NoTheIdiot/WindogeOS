@@ -986,4 +986,26 @@ typedef struct {
 
 extern const acpi_table acpi;
 
+// rtc time
+typedef struct {
+    uint8_t second;
+    uint8_t minutes;
+    uint8_t hour;
+    uint8_t day;
+    uint8_t month;
+    uint16_t year;
+    uint8_t weekday;
+} rtc_t;
+
+typedef struct {
+    uint16_t addr_port;
+    uint16_t data_port;
+    void (*get_time)(rtc_t *time);
+    const char *(*get_weekday_name)(uint8_t weekday);
+    const char *(*get_month_name)(uint8_t month);
+    void (*date_to_str)(const rtc_t *time, char *buf);
+    void (*time_to_str)(const rtc_t *time, char *buf);
+    void (*to_str)(const rtc_t *time, char *buf);
+} rtc_driver_t;
+
 #endif

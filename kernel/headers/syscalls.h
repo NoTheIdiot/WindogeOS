@@ -22,8 +22,10 @@ enum {
 enum {
     PROC_EXIT = 1,
     PROC_RUN  = 2,
+    PROC_CREATE = 3,    // this one creates a task that runs alonside it
 };
 
+// what else am i supposed to put here?
 enum {
     TEXT_PUTCHAR = 1,
     TEXT_INPUT = 2,
@@ -31,6 +33,10 @@ enum {
 
 enum {
     UTIL_SLEEPMS = 1,
+    UTIL_SHUTDOWN = 2,
+    UTIL_REBOOT = 3,
+    UTIL_GETTIME = 4,
+    UTIL_GETDATE = 5,
 };
 
 #endif

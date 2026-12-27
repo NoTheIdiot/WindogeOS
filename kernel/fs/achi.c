@@ -70,8 +70,6 @@ int ahci_read(HBA_PORT *port, uint32_t startl, uint32_t starth, uint32_t count,
         return 0;
     }
 
-    uint64_t lba = (((uint64_t)starth) << 32) | (uint64_t)startl;
-
     port->is = 0xFFFFFFFFu;
 
     int slot = find_cmdslot(port);
@@ -157,8 +155,6 @@ int ahci_write(HBA_PORT *port, uint32_t startl, uint32_t starth, uint32_t num, u
     }
 
     uint64_t lba = (((uint64_t)starth) << 32) | (uint64_t)startl;
-
-    port->is = 0xFFFFFFFFu;
 
     int slot = find_cmdslot(port);
     if (slot < 0) {  
