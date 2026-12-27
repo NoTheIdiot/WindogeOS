@@ -48,58 +48,6 @@ jobs:
         sudo apt-get install -y cppcheck clang-format
 
     - name: Static Analysis on Kernel Code (Cppcheck)
-      run: |
-        cppcheck --enable=warning,style,performance,portability \
-          --suppress=missingIncludeSystem \name: OS Build CI
-
-on:
-  push:
-    branches: [ "main", "new" ]
-  pull_request:
-    branches: [ "main", "new" ]
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@v4
-
-    - name: Install Dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y clang lld nasm mtools dosfstools llvm gdisk exfatprogs exfat-fuse
-
-    - name: Fix Binary Permissions
-      run: |
-        chmod +x binaries/limine || true
-
-    - name: Compile OS
-      run: python3 compile.py
-
-    - name: Upload Disk Image
-      uses: actions/upload-artifact@v4
-      with:
-        name: windoge-os-image
-        path: |
-          **/*.img
-          **/*.iso
-          **/*.bin
-
-  code-quality:
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Checkout Code
-      uses: actions/checkout@v4
-
-    - name: Install Free C/C++ Analyzers
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y cppcheck clang-format
-
-    - name: Static Analysis on Kernel Code (Cppcheck)
       continue-on-error: true
       run: |
         cppcheck --enable=warning,style,performance,portability \
@@ -113,11 +61,3 @@ jobs:
       run: |
         find . -regex '.*\.\(c\|cpp\|h\|hpp\)' -exec clang-format --dry-run {} + 2>&1 | \
           sed -E 's/^([^:]+):([0-9]+):([0-9]+): warning: (.*)$/::warning file=\1,line=\2,col=\3::\4/'
-
-          --error-exitcode=1 \
-          --inline-suppr \
-          .
-
-    - name: Check Code Formatting (Clang-Format)
-      run: |
-        find . -regex '.*\.\(c\|cpp\|h\|hpp\)' -exec clang-format --dry-run --Werror {} +
