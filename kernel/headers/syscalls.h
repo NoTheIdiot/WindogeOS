@@ -14,6 +14,9 @@ enum {
     FS_CREATE = 3,
     FS_DELETE = 4,
     FS_OVERWRITE = 5,
+    FS_MKDIR = 6,
+    FS_CHDIR = 7,
+    FS_MOUNT = 8,
 };
 
 enum {

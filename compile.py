@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -714,6 +715,141 @@ def build_img(linker_script: Path, always_rebuild: bool = True):
     return img_path
 
 
+def run_code_check() -> int:
+    analyzer_cc = shutil.which(cc)
+    if not analyzer_cc:
+        sys.exit(f"error: {cc} not found in PATH")
+
+    exclude_dirs = [
+        obj_dir,
+        kernel_bin.parent,
+        user_obj_dir,
+        user_bin_dir,
+        programs_obj_dir,
+        programs_bin_dir,
+        library_obj_dir,
+        binaries_dir,
+        Path("out"),
+        Path(".git"),
+    ]
+
+    targets: list[tuple[Path, list[str]]] = []
+    if kernel_dir.exists():
+        for src in collect_sources(["c"], dirs=[kernel_dir], exclude_dirs=exclude_dirs):
+            targets.append((src, cflags))
+    if library_dir.exists():
+        for src in collect_sources(["c"], dirs=[library_dir], exclude_dirs=exclude_dirs):
+            targets.append((src, user_cflags))
+    if programs_dir.exists():
+        for src in collect_sources(["c"], dirs=[programs_dir], exclude_dirs=exclude_dirs):
+            targets.append((src, user_cflags))
+    if user_dir.exists():
+        for src in collect_sources(["c"], dirs=[user_dir], exclude_dirs=exclude_dirs):
+            targets.append((src, user_cflags))
+
+    if not targets:
+        print("No C source files found for Clang Static Analyzer.")
+        Path("warn.txt").write_text("", encoding="utf-8")
+        return 0
+
+    base_analyze_flags = [
+        "--analyze",
+        "-x", "c",
+        "-Xclang", "-analyzer-output=text",
+        "-Wno-unused-parameter",
+        "-Wno-unused-variable",
+        "-Wno-unused-function",
+    ]
+    skip_flags = {"-Wall", "-Wextra", "-g", "-pipe", "-O2"}
+
+    header_re = re.compile(r"^.+?:\d+(?::\d+)?:\s+(error|warning|note):\s+.+$")
+    dumps: list[tuple[str, str]] = []
+    seen_dumps: set[tuple[str, str]] = set()
+
+    print(f"+ {analyzer_cc} --analyze across {len(targets)} C file(s)")
+    with tempfile.TemporaryDirectory(prefix="windoge_clang_sa_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        for idx, (src, group_flags) in enumerate(targets):
+            filtered = [f for f in group_flags if f not in skip_flags]
+            plist_out = tmp_path / f"report_{idx}.plist"
+            cmd = [
+                analyzer_cc,
+                *filtered,
+                *base_analyze_flags,
+                "-o",
+                str(plist_out),
+                str(src),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            combined = f"{proc.stdout}\n{proc.stderr}"
+
+            current_sev: str | None = None
+            current_lines: list[str] = []
+
+            def flush_block():
+                nonlocal current_sev, current_lines
+                if current_sev in ("error", "warning") and current_lines:
+                    dump_text = "\n".join(current_lines).strip()
+                    item = (current_sev, dump_text)
+                    if dump_text and item not in seen_dumps:
+                        seen_dumps.add(item)
+                        dumps.append(item)
+                current_sev = None
+                current_lines = []
+
+            for raw_line in combined.splitlines():
+                line = raw_line.rstrip()
+                m = header_re.match(line.strip())
+                if m:
+                    sev = m.group(1)
+                    if sev in ("error", "warning"):
+                        flush_block()
+                        current_sev = sev
+                        current_lines = [line]
+                        continue
+                    if sev == "note" and current_sev is not None:
+                        current_lines.append(line)
+                        continue
+                if current_sev is not None:
+                    current_lines.append(line)
+
+            flush_block()
+
+    formatted_dumps = [
+        f"severity: {sev.upper()}\n{dump_text}\n"
+        for sev, dump_text in dumps
+    ]
+    Path("warn.txt").write_text("\n".join(formatted_dumps), encoding="utf-8")
+
+    err_count = sum(1 for sev, _ in dumps if sev == "error")
+    warn_count = sum(1 for sev, _ in dumps if sev == "warning")
+
+    err_penalty = min(40.0, err_count * 5.0)
+    warn_penalty = min(35.0, warn_count * 1.5)
+    score = max(0, round(100 - err_penalty - warn_penalty))
+
+    if score >= 95:
+        category = "Clean / Healthy (95-100)"
+    elif score >= 75:
+        category = "Great / Alright (75-94)"
+    elif score >= 55:
+        category = "Something is going on (55-74)"
+    elif score >= 45:
+        category = "Needs a clean now (45-54)"
+    elif score >= 25:
+        category = "Please fix (25-44)"
+    else:
+        category = "OH GOD CLEAN IT NOW (0-24)"
+
+    print("\n=== code base checker of doom===")
+    print(f"Score:    {score}/100")
+    print(f"Category: {category}")
+    print(f"Findings: error={err_count}, warning={warn_count} (total={len(dumps)})")
+    print("Report:   warn.txt (severity + dump)")
+
+    return 1 if err_count > 0 else 0
+
+
 def clean(dist=False):
     shutil.rmtree(obj_dir, ignore_errors=True)
     shutil.rmtree(kernel_bin.parent, ignore_errors=True)
@@ -766,17 +902,18 @@ def main():
         help="Optional raw disk image to attach as USB drive (defaults to usb.img)",
     )
     args = parser.parse_args()
-    linker_script = resolve_linker_script(args.linker)
     img_path = Path(f"{image_name}.img")
     nvme_args = nvme_qemu_args(args.nvme_disk) if args.nvme else []
     usb_args = usb_qemu_args(args.usb_disk) if args.usb else []
 
     match args.target:
         case "kernel":
+            linker_script = resolve_linker_script(args.linker)
             build_kernel(linker_script, always_rebuild=True)
         case "user":
             build_user_programs(always_rebuild=True)
         case "img":
+            linker_script = resolve_linker_script(args.linker)
             build_img(linker_script, always_rebuild=True)
         case "run":
             require_file(img_path, "disk image")
@@ -798,19 +935,7 @@ def main():
         case "distclean":
             clean(dist=True)
         case "check":
-            subprocess.run(r"""
-cppcheck --enable=warning,performance,portability,unusedFunction \
-  --inconclusive \
-  --check-level=exhaustive \
-  --force \
-  --std=c11 \
-  --inline-suppr \
-  --suppress='*:*/*.h' \
-  --suppress=missingInclude \
-  --suppress=missingIncludeSystem \
-  -j$(nproc) \
-  . 2>&1 | tee warn.txt
-""", shell=True)
+            sys.exit(run_code_check())
 
 
 if __name__ == "__main__":
