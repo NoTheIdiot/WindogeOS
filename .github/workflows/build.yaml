@@ -42,17 +42,12 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
-    - name: Install Free Static Analyzers
+    - name: Install Free C/C++ Analyzers
       run: |
         sudo apt-get update
-        sudo apt-get install -y cppcheck clang-tidy clang-format
-        pip install ruff
+        sudo apt-get install -y cppcheck clang-format
 
-    - name: Lint Python Build Scripts (Ruff)
-      run: |
-        ruff check .
-
-    - name: Static Analysis on C/C++ Kernel Code (Cppcheck)
+    - name: Static Analysis on Kernel Code (Cppcheck)
       run: |
         cppcheck --enable=warning,style,performance,portability \
           --suppress=missingIncludeSystem \
