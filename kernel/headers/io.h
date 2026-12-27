@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <bool.h>
 
 static inline uint8_t inb(uint16_t port) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -261,5 +262,46 @@ static inline void halt(void) {
 #endif
     }
 }
+
+static inline uint64_t get_cr3(void) {
+    uint64_t cr3;
+    __asm__ __volatile__ (
+        "mov %%cr3, %0"
+        : "=r" (cr3)
+    );
+    return cr3;
+}
+
+static inline void set_cr3(uint64_t val) {
+    __asm__ __volatile__ (
+        "mov %0, %%cr3"
+        : 
+        : "r" (val)
+        : "memory"
+    );
+}
+
+void     pcie_init_system(uint64_t v_addr, uint8_t start_bus, uint8_t end_bus);
+void     init_pcie(void);
+uint32_t pcie_read32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset);
+void     pcie_write32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset, uint32_t value);
+
+typedef struct {
+    uint64_t address;
+    uint64_t size;
+    bool is_mmio;
+    bool is_64bit;
+} pci_bar_t;
+
+void init_pci_ecam(uintptr_t rsdp_phys_addr);
+
+uint32_t pci_read_32(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset);
+void     pci_write_32(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset, uint32_t val);
+uint16_t pci_read_16(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset);
+uint8_t  pci_read_8(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset);
+
+void      pci_enable_device(uint8_t bus, uint8_t slot, uint8_t func);
+pci_bar_t pci_get_bar(uint8_t bus, uint8_t slot, uint8_t func, uint8_t bar_index);
+bool      pci_find_ahci(uint8_t *out_bus, uint8_t *out_slot, uint8_t *out_func, uint64_t *out_bar5_phys);
 
 #endif

@@ -123,7 +123,7 @@ bool init_apic(void) {
     }
 
     uintptr_t phys_base = cpu_get_apic_base();
-    lapic_base = (uintptr_t)map_kernel_mmio((uint64_t)phys_base, 4096);
+    lapic_base = (uintptr_t)page_map_mmio((uint64_t)phys_base, 4096);
     if (lapic_base == 0) {
         return false;
     }
@@ -143,6 +143,7 @@ bool init_apic(void) {
     write_reg(APIC_REG_LVT_LINT1, APIC_REGISTER_MASKED);
 
     write_reg(APIC_REG_SVR, APIC_SPURIOUS_VECTOR | APIC_SVR_SOFTWARE_ENABLE);
+    sprintf("\033[96mAPIC Initialized\033[0m\n");
     return true;
 }
 
@@ -185,6 +186,7 @@ bool init_apic_timer(uint8_t vector, uint32_t ms) {
 
     uint32_t ticks_per_ms = elapsed_10ms / 10;
     if (ticks_per_ms == 0) {
+        sprintf("\033[91m[APIC] ms is 0\033[0m\n");
         return false;
     }
 
@@ -192,6 +194,7 @@ bool init_apic_timer(uint8_t vector, uint32_t ms) {
     write_reg(APIC_REG_TIMER_DIV, 0x3);
     write_reg(APIC_REG_LVT_TIMER, (uint32_t)vector | APIC_TIMER_PERIODIC);
     write_reg(APIC_REG_TIMER_INITCNT, ticks_per_ms * ms);
+    sprintf("\033[96mAPIC Timer Initialized\033[0m\n");
     return true;
 }
 
@@ -201,6 +204,7 @@ void apic_record_tick(void) {
 
 void apic_tick(void) {
     apic_record_tick();
+    nvme.tick_ms();
     apic_eoi();
 }
 

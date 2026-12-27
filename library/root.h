@@ -1,0 +1,260 @@
+#ifndef ROOT_H
+#define ROOT_H
+
+#include <stdint.h>
+#include "stdarg.h"
+#include <stddef.h>
+
+#define ERR_UNKNOWN_SYSCALL ((uint64_t)-1)
+#define ERR_UNKNOWN_OPCODE  ((uint64_t)-2)
+#define ERR_BAD_PTR         ((uint64_t)-3)
+#define ERR_INVAL           ((uint64_t)-4)
+
+enum {
+   PROC = 1,
+   TEXT = 2, 
+   UTIL = 3,
+   FS   = 4,
+};
+
+enum {
+    FS_READ = 1,
+    FS_WRITE = 2,
+    FS_CREATE = 3,
+    FS_DELETE = 4,
+};
+
+enum {
+    PROC_EXIT = 1,
+    PROC_RUN  = 2,
+};
+
+enum {
+    TEXT_PUTCHAR = 1,
+    TEXT_INPUT = 2,
+};
+
+enum {
+    UTIL_SLEEPMS = 1,
+};
+
+static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
+                                 uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                                 uint64_t arg6, uint64_t arg7) {
+    uint64_t r10_arg __asm__("r10") = arg4;
+    uint64_t r8_arg  __asm__("r8")  = arg5;
+    uint64_t r9_arg  __asm__("r9")  = arg6;
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2), "d"(arg3),
+          "r"(r10_arg), "r"(r8_arg), "r"(r9_arg),
+          "b"(arg7)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_8(uint64_t num, uint64_t arg1, uint64_t arg2,
+                                 uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                                 uint64_t arg6, uint64_t arg7, uint64_t arg8) {
+    uint64_t r10_arg __asm__("r10") = arg4;
+    uint64_t r8_arg  __asm__("r8")  = arg5;
+    uint64_t r9_arg  __asm__("r9")  = arg6;
+    uint64_t r12_arg __asm__("r12") = arg8;
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2), "d"(arg3),
+          "r"(r10_arg), "r"(r8_arg), "r"(r9_arg),
+          "b"(arg7), "r"(r12_arg)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_0(uint64_t num) {
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        :
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_1(uint64_t num, uint64_t arg1) {
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_2(uint64_t num, uint64_t arg1, uint64_t arg2) {
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_3(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2), "d"(arg3)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+static inline uint64_t syscall_4(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4) {
+    uint64_t r10_arg __asm__("r10") = arg4;
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2), "d"(arg3), "r"(r10_arg)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_5(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
+    uint64_t r10_arg __asm__("r10") = arg4;
+    uint64_t r8_arg  __asm__("r8")  = arg5;
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2), "d"(arg3), "r"(r10_arg), "r"(r8_arg)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t syscall_6(uint64_t num, uint64_t arg1, uint64_t arg2,
+                                 uint64_t arg3, uint64_t arg4, uint64_t arg5,
+                                 uint64_t arg6) {
+    uint64_t r10_arg __asm__("r10") = arg4;
+    uint64_t r8_arg  __asm__("r8")  = arg5;
+    uint64_t r9_arg  __asm__("r9")  = arg6;
+    __asm__ volatile (
+        "syscall"
+        : "+a"(num)
+        : "D"(arg1), "S"(arg2), "d"(arg3), "r"(r10_arg), "r"(r8_arg), "r"(r9_arg)
+        : "rcx", "r11", "memory"
+    );
+    return num;
+}
+
+static inline uint64_t root_proc(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case PROC_EXIT: {
+            ret = syscall_1(PROC, PROC_EXIT);
+            break;
+        }
+        case PROC_RUN: {
+            char* file = va_arg(args, char*);
+            size_t size = va_arg(args, size_t);
+            int argc = va_arg(args, int);
+            char** argv = va_arg(args, char**);
+
+            ret = syscall_5(PROC, PROC_RUN, (uint64_t)file, (uint64_t)size, (uint64_t)argc, (uint64_t)argv);
+            break;
+        }
+        default:
+            break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+static inline uint64_t root_text(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case TEXT_PUTCHAR: {
+            char c = (char)va_arg(args, int);
+            ret = syscall_2(TEXT, TEXT_PUTCHAR, (uint64_t)(uint8_t)c);
+            break;
+        }
+
+        case TEXT_INPUT: {
+            char* prompt = va_arg(args, char*);
+            char* buffer = va_arg(args, char*);
+            size_t max = va_arg(args, size_t);
+            ret = syscall_4(TEXT, TEXT_INPUT, (uint64_t)prompt, (uint64_t)buffer, (uint64_t)max);
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+static inline uint64_t root_util(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case UTIL_SLEEPMS: {
+            uint64_t ms = va_arg(args, uint64_t);
+            ret = syscall_2(UTIL, UTIL_SLEEPMS, ms);
+            break;
+        }
+    }
+    va_end(args);
+    return ret;
+}
+
+static inline uint64_t root_fs(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case FS_READ: {
+            char* filename = va_arg(args, char*);
+            char* buffer   = va_arg(args, char*);
+            size_t size    = va_arg(args, size_t);
+            ret = syscall_4(FS, FS_READ, (uint64_t)filename, (uint64_t)buffer, (uint64_t)size);
+            break;
+        }
+
+        case FS_WRITE: {
+            char* filename = va_arg(args, char*);
+            char* buffer   = va_arg(args, char*);
+            size_t size    = va_arg(args, size_t);
+            ret = syscall_4(FS, FS_WRITE, (uint64_t)filename, (uint64_t)buffer, (uint64_t)size);
+            break;
+        }
+
+        case FS_CREATE: {
+            char* filename = va_arg(args, char*);
+            ret = syscall_2(FS, FS_CREATE, (uint64_t)filename);
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+#endif

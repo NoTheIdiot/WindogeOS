@@ -5,8 +5,8 @@
 #include <bool.h>
 #include <stddef.h>
 
-#define TERMINAL_COLS 160
-#define TERMINAL_ROWS 67
+#define TERMINAL_COLS 320
+#define TERMINAL_ROWS 60
 
 #define COLOR_BACKGROUND            0x0C0C0C
 #define COLOR_DARK_GRAY             0x404040
@@ -47,12 +47,6 @@
 #define COLOR_BRIGHT_YELLOW         0xF9F1A5
 #define COLOR_BRIGHT_WHITE          0xFFFFFF
 
-typedef enum {
-    DRIVE_NONE = 0,
-    DRIVE_SATA = 1,
-    DRIVE_NVME = 2
-} drive_type_t;
-
 typedef __builtin_va_list va_list;
 #define va_start(ap, last) __builtin_va_start(ap, last)
 #define va_arg(ap, type)   __builtin_va_arg(ap, type)
@@ -65,283 +59,626 @@ void putchar_at(char c, uint32_t x, uint32_t y);
 void putchar(char c);
 void vprintf(const char *fmt, va_list ap);
 void printf(const char *fmt, ...);
-size_t input(const char *prompt, char *buf, size_t len);
-size_t input_masked(const char *prompt, char *buf, size_t len, bool mask);
-void wait_for_next(void);
+void sprintf(const char *fmt, ...);
+size_t input(char* prompt, char* buffer, size_t max);
 
-// gdt stuff, or whatever. I do not want the 50 different header mess again
-// or some garbage like that.
+// paging macros and functions
+#define PAGE_PRESENT (1ULL << 0)
+#define PAGE_WRITABLE (1ULL << 1)
+#define PAGE_PWT (1ULL << 3)
+#define PAGE_PCD (1ULL << 4)
+#define PAGE_HUGE (1ULL << 7)
+#define PAGE_CACHE_DISABLE (1ULL << 4)
+#define PAGE_ADDRESS_MASK 0x000FFFFFFFFFF000ULL
+#define PAGE_USER     (1ULL << 2)
+#define PAGE_GET_ADDRESS(entry) ((entry) & PAGE_ADDRESS_MASK)
+#define PAGE_SIZE 4096ULL
+
+void page_zero(uint8_t *virt);
+uint64_t page_allocate(void);
+void page_reset_pool(void);
+void *page_map_mmio(uint64_t phys_addr, size_t size);
+void init_vmm(void);
+void init_memory(void);
+bool page_map(uintptr_t virt, uintptr_t phys, uint64_t flags);
+uintptr_t page_create_table(void);
+bool page_map_pml4(uintptr_t pml4_phys, uintptr_t virt, uintptr_t phys, uint64_t flags);
+void *phys_to_virt(uintptr_t phys);
+bool page_unmap_pml4(uintptr_t pml4_phys, uintptr_t virt);
+bool page_unmap(uintptr_t virt);
+
+// apic functions
+bool init_apic(void);
+bool init_apic_timer(uint8_t vector, uint32_t ms);
+void sleep_ms(uint64_t ms);
+void apic_record_tick(void);
+void apic_tick(void);
+uint64_t apic_ticks(void);
+
+// inits
 void init_gdt_tss(void);
 void init_idt(void);
-void init_fpu(void);
-uint64_t apic_ticks(void);
-bool init_apic(void);
-bool init_apic_timer(uint8_t vector, uint32_t initial_count);
-void apic_tick(void);
+void init_pcie(void);
+void init_syscalls(void);
 
-#define ATA_DATA         0x1F0
-#define ATA_FEATURES     0x1F1
-#define ATA_SECTOR_COUNT 0x1F2
-#define ATA_SECTOR_CNT   0x1F2
-#define ATA_LBA_LOW      0x1F3
-#define ATA_LBA_MID      0x1F4
-#define ATA_LBA_HIGH     0x1F5
-#define ATA_DRIVE_HEAD   0x1F6
-#define ATA_STATUS       0x1F7
-#define ATA_COMMAND      0x1F7
-#define ATA_STATUS_ERR   0x01
-#define ATA_STATUS_DF    0x20
-#define ATA_STATUS_DRQ   0x08
-#define ATA_STATUS_BSY   0x80
-#define ATA_TIMEOUT      1000000000U
-#define ATA_DRIVE_COUNT  2
+// ahci and sata
+extern uint64_t *ahci_start;
+extern uint64_t *ahci_end;
+extern uint64_t *ahci_start_virtual;
+extern uint64_t *ahci_end_virtual;
 
-#define BLOCK_SIZE       512
+typedef enum
+{
+    FIS_TYPE_REG_H2D = 0x27,
+    FIS_TYPE_REG_D2H = 0x34,
+    FIS_TYPE_DMA_ACT = 0x39,
+    FIS_TYPE_DMA_SETUP = 0x41,
+    FIS_TYPE_DATA = 0x46,
+    FIS_TYPE_BIST = 0x58,
+    FIS_TYPE_PIO_SETUP = 0x5F,
+    FIS_TYPE_DEV_BITS = 0xA1,
+} FIS_TYPE;
 
-#define ATA_PRIMARY_MASTER     0
-#define ATA_PRIMARY_SLAVE      1
-#define ATA_SECONDARY_MASTER   2
-#define ATA_SECONDARY_SLAVE    3
+typedef struct tagFIS_REG_H2D
+{
+    uint8_t fis_type;
+    uint8_t pmport :4;
+    uint8_t rsv0 :3;
+    uint8_t c :1;
+    uint8_t command;
+    uint8_t featurel;
+    uint8_t lba0;
+    uint8_t lba1;
+    uint8_t lba2;
+    uint8_t device;
+    uint8_t lba3;
+    uint8_t lba4;
+    uint8_t lba5;
+    uint8_t featureh;
+    uint8_t countl;
+    uint8_t counth;
+    uint8_t icc;
+    uint8_t control;
+    uint8_t rsv1[4];
+} FIS_REG_H2D;
 
-#define PERM_READ       (1 << 0)
-#define PERM_WRITE      (1 << 1)
-#define PERM_EXEC       (1 << 2)
-#define PERM_DELETE     (1 << 3)
-#define PERM_ADMIN_ONLY (1 << 7)
+typedef struct tagFIS_REG_D2H
+{
+    uint8_t fis_type;
+    uint8_t pmport :4;
+    uint8_t rsv0 :2;
+    uint8_t i :1;
+    uint8_t rsv1 :1;
+    uint8_t status;
+    uint8_t error;
+    uint8_t lba0;
+    uint8_t lba1;
+    uint8_t lba2;
+    uint8_t device;
+    uint8_t lba3;
+    uint8_t lba4;
+    uint8_t lba5;
+    uint8_t rsv2;
+    uint8_t countl;
+    uint8_t counth;
+    uint8_t rsv3[2];
+    uint8_t rsv4[4];
+} FIS_REG_D2H;
 
-#define EXFAT_ENTRY_BITMAP      0x81
-#define EXFAT_ENTRY_UPCASE      0x82
-#define EXFAT_ENTRY_FILE        0x85
-#define EXFAT_ENTRY_STREAM      0xC0
-#define EXFAT_ENTRY_NAME        0xC1
-#define EXFAT_ENTRY_PERM        0xE0    // our custom benign secondary entry
+typedef struct tagFIS_DATA
+{
+    uint8_t fis_type;
+    uint8_t pmport :4;
+    uint8_t rsv0 :4;
+    uint8_t rsv1[2];
+    uint32_t data[1];
+} FIS_DATA;
+
+typedef struct tagFIS_PIO_SETUP
+{
+    uint8_t fis_type;
+    uint8_t pmport :4;
+    uint8_t rsv0 :1;
+    uint8_t d :1;
+    uint8_t i :1;
+    uint8_t rsv1 :1;
+    uint8_t status;
+    uint8_t error;
+    uint8_t lba0;
+    uint8_t lba1;
+    uint8_t lba2;
+    uint8_t device;
+    uint8_t lba3;
+    uint8_t lba4;
+    uint8_t lba5;
+    uint8_t rsv2;
+    uint8_t countl;
+    uint8_t counth;
+    uint8_t rsv3;
+    uint8_t e_status;
+    uint16_t tc;
+    uint8_t rsv4[2];
+} FIS_PIO_SETUP;
+
+typedef struct tagFIS_DMA_SETUP
+{
+    uint8_t fis_type;
+    uint8_t pmport :4;
+    uint8_t rsv0 :1;
+    uint8_t d :1;
+    uint8_t i :1;
+    uint8_t a :1;
+    uint8_t rsved[2];
+    uint64_t DMAbufferID;
+    uint32_t rsvd;
+    uint32_t DMAbufOffset;
+    uint32_t TransferCount;
+    uint32_t resvd;
+} FIS_DMA_SETUP;
+
+typedef volatile struct tagHBA_PORT
+{
+    uint32_t clb;
+    uint32_t clbu;
+    uint32_t fb;
+    uint32_t fbu;
+    uint32_t is;
+    uint32_t ie;
+    uint32_t cmd;
+    uint32_t rsv0;
+    uint32_t tfd;
+    uint32_t sig;
+    uint32_t ssts;
+    uint32_t sctl;
+    uint32_t serr;
+    uint32_t sact;
+    uint32_t ci;
+    uint32_t sntf;
+    uint32_t fbs;
+    uint32_t rsv1[11];
+    uint32_t vendor[4];
+} HBA_PORT;
+
+typedef volatile struct tagHBA_MEM
+{
+    uint32_t cap;
+    uint32_t ghc;
+    uint32_t is;
+    uint32_t pi;
+    uint32_t vs;
+    uint32_t ccc_ctl;
+    uint32_t ccc_pts;
+    uint32_t em_loc;
+    uint32_t em_ctl;
+    uint32_t cap2;
+    uint32_t bohc;
+    uint8_t rsv[0xA0 - 0x2C];
+    uint8_t vendor[0x100 - 0xA0];
+    HBA_PORT ports[1];
+} HBA_MEM;
+
+typedef struct tagHBA_CMD_HEADER
+{
+    uint8_t cfl :5;
+    uint8_t a :1;
+    uint8_t w :1;
+    uint8_t p :1;
+    uint8_t r :1;
+    uint8_t b :1;
+    uint8_t c :1;
+    uint8_t rsv0 :1;
+    uint8_t pmp :4;
+    uint16_t prdtl;
+    volatile uint32_t prdbc;
+    uint32_t ctba;
+    uint32_t ctbau;
+    uint32_t rsv1[4];
+} HBA_CMD_HEADER;
+
+void probe_port(HBA_MEM *abar);
+
+typedef struct tagHBA_PRDT_ENTRY
+{
+    uint32_t dba;
+    uint32_t dbau;
+    uint32_t rsv0;
+    uint32_t dbc :22;
+    uint32_t rsv1 :9;
+    uint32_t i :1;
+} HBA_PRDT_ENTRY;
+
+typedef struct tagHBA_CMD_TBL
+{
+    uint8_t cfis[64];
+    uint8_t acmd[16];
+    uint8_t rsv[48];
+    HBA_PRDT_ENTRY prdt_entry[1];
+} HBA_CMD_TBL;
+
+extern HBA_MEM *abar;
+extern uint64_t *ahci_start;
+void handler_ahci_routine();
+int ahci_read(HBA_PORT *port, uint32_t startl, uint32_t starth, uint32_t count,uint64_t buf);
+int ahci_write(HBA_PORT* port, uint32_t startl, uint32_t starth, uint32_t num, uint64_t buf);
+int ahci_init(void *abar_virt, uint64_t dma_phys_base, HBA_PORT **out_port);
+int sata_write(uint8_t drive, uint64_t lba, const uint8_t *buffer);
+int sata_read(uint8_t drive, uint64_t lba, uint8_t *buffer);
+void sata_register_drive(uint8_t drive, HBA_PORT *port, uint8_t *bounce_virt, uint64_t bounce_phys);
+
+// pcie
+uint32_t pci_read_32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset);
+void pcie_write_32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset, uint32_t value);
+
+// exfat and vfs
+// exfat boot sector struct
+// unusually huge
+typedef struct __attribute__((packed)) {
+    uint8_t  jump_boot[3];  // is 0xEb, 0x76, and 0x90
+    char     name[8];       // is "EXFAT   ", kinda dumb ngl
+    uint8_t  nothing[53];   // wowwwww nothing but zeros again
+    uint64_t random_offset; // boom random offset
+    uint64_t volume_length; // volume length, in unit of sector
+    uint32_t fat_offset;    // offset of the fat area origin
+    uint32_t fat_length;    // length of the fats, caseoh has 500MB
+    uint32_t heap_offset;   
+    uint32_t cluster_count;
+    uint32_t first_cluster;
+    uint32_t serial_numer;
+    uint16_t revision;
+    uint16_t flags;             // wat is this
+    uint8_t  bytes_per_sector;  // set to 512
+    uint8_t  sectors_per_cluster;
+    uint8_t  fats;
+    uint8_t  drive_selected;    // drive like C:/ or D:/
+    uint8_t  in_used;
+    uint8_t  nothing_again[7];
+    uint8_t  boot_code[390];
+    uint16_t boot_sig;
+} exfat_boot;
+
+enum {
+    EXFAT_FAT_FREE         = 0x00000000U,
+    EXFAT_FAT_MEDIA_TYPE   = 0xFFFFFFF8U, 
+    EXFAT_FAT_BAD_CLUSTER  = 0xFFFFFFF7U,
+    EXFAT_FAT_END_OF_CHAIN = 0xFFFFFFFFU
+};
+
+enum {
+    ENTRY_EOD           = 0x00,
+    ENTRY_ALLOCATION    = 0x81,
+    ENTRY_UPCASE_TABLE  = 0x82,
+    ENTRY_VOLUME_LABEL  = 0x83,
+    ENTRY_FS_OR_DIR     = 0x85,
+    ENTRY_EXTENSION     = 0xC0,
+    ENTRY_FILENAME      = 0xC1,
+    ENTRY_GUID          = 0xA0,
+    ENTRY_TEXFAT_PAD    = 0xA1,
+};
 
 typedef struct __attribute__((packed)) {
-    uint8_t jump[3];        // 0xEB, 0x76, and 0x90
-    char fs_name[8];        // is "EXFAT   "
-    uint8_t zeros[53];      // /dev/zero that shi
-    uint64_t offset;        // offset
-    uint64_t volume;        // volume length
-    uint32_t foffset;       // fat offset, from FAT origin
-    uint32_t flength;       // fat length, size of a FAT in unit of
-                            // sector
-    uint32_t choffset;      // cluster heap offset origin from the top
-                            // of the volume.
-    uint32_t ccount;        // cluster count, about of clusters on drive.
-    uint32_t fcord;         // first cluster at root
-    uint32_t serial;        // volume serial number
-    uint16_t fs_revision;   // file system revision
-    uint16_t volume_flags;  // bit 0 is active FAT, bit 1 is volume dirty,
-                            // bit 2 is failure, rest are zeros
-    uint8_t sector_shift;   // shifting up
-    uint8_t sectors_pch;    // sectirs per cluster shift
-    uint8_t fat_num;        // number of fat
-    uint8_t drive;          // yo what drive are we
-    uint8_t percent_used;   // percnt of drive used, 0xFF is invalid (-1)
-    uint8_t reserved[7];    // guess what, more zeros.
-    uint8_t code[390];      // thats alot of empty space
-    uint16_t sig;           // signature
-} exfat_start_sector;
+    uint8_t entry_type;
+    uint8_t flags;
+    uint8_t nothing[18];
+    uint32_t first_cluster;
+    uint64_t data_length;
+} bitmap_entry;
 
 typedef struct __attribute__((packed)) {
-    uint8_t entry_type;     // 0x85
-    uint8_t scount;         // number of secondary entries following this one
-                            // (stream + name entries + 1 if perm_entry exists!)
-    uint16_t checksum;      // 16-bit rotating checksum of the ENTIRE entry set
-                            // (including perm_entry, skipping these 2 bytes)
+    uint8_t  entry;
+    uint8_t  secondary_count;
+    uint16_t checksum;
     uint16_t attribute;
     uint16_t reserved1;
-    uint32_t time_stamp;
-    uint32_t last_modified;
-    uint32_t last_accessed;
-    uint8_t increment;
-    uint8_t last_modified_increment;
-    uint8_t TZoffset;
-    uint8_t last_modified_TZoffset;
-    uint8_t last_accessed_TZoffset;
-    uint8_t reserved2[7];
+    uint32_t created_timestamp;
+    uint32_t last_modified_timestamp;
+    uint32_t last_accessed_timestamp;
+    uint8_t  created_10ms;
+    uint8_t  last_modified_10ms;
+    uint8_t  created_tz_offset;
+    uint8_t  last_modified_tz;
+    uint8_t  last_accessed_tz;
+    uint8_t  reserved2[7];
 } file_entry;
 
 typedef struct __attribute__((packed)) {
-    uint8_t entry_type;             // 0xC0
+    uint8_t entry;      // 0xC0
     uint8_t secondary_flags;
-    uint8_t reserved1;
-    uint8_t name_length;
-    uint16_t name_hash;
-    uint16_t reserved2;
+    uint8_t nothing;
+    uint8_t name_len;   // length of the filename, maxes at 255
+    uint16_t name_hash; // filename hash
+    uint16_t nothing_again;
     uint64_t valid_data_length;
-    uint32_t reserved3;
+    uint32_t nothing_for_fuck_sake;
     uint32_t first_cluster;
     uint64_t data_length;
-} stream_entry;
+} stream_extension;
 
 typedef struct __attribute__((packed)) {
-    uint8_t entry_type;             // 0xC1
+    uint8_t entry;      // 0xC1
     uint8_t secondary_flags;
-    uint16_t filename[15];          // heads up: exFAT stores UTF-16LE (15 chars = 30 bytes)
-} file_name_entry;
+    uint16_t filename[15];
+} filename_entry;
 
+// exfat partition or drive
 typedef struct __attribute__((packed)) {
-    uint8_t entry_type;             // 0xE0 (EXFAT_ENTRY_PERM)
-    uint8_t secondary_flags;        // 0x00 (must have bit 0 = 0 so exFAT knows there's no cluster chain)
-    uint8_t perm;                   // the sacred 1-byte permission mask
-    uint8_t reserved[29];           // yup, 29 more bytes of pure /dev/zero bliss
-} perm_entry;
+    uint8_t drive;
+    uint64_t starting_lba;
+    exfat_boot boot;
 
-typedef struct {
-    uint64_t poffset_bytes;
+    uint32_t bytes_per_sector;      // should be 512
+    uint32_t sectors_per_cluster;   // idk this one
+    uint32_t bytes_per_cluster;     // im sure that math can do this one 
 
-    uint32_t bytes_per_sector;      // guess what idiots, it's 512bytes.
-    uint32_t sectors_per_cluster;   // how many sectors are in a single cluster
-    uint32_t bytes_per_cluster;     // how about bytes are in a cluster?
-
-    uint64_t offset_bytes;          // the offset from each fat (bad name microsoft)
-    uint64_t heap_offset_bytes;
-    uint32_t root_cluster;          // the cluster at root
-    uint32_t cluster_count;         // mate, how many clusters are there?
-
-    // second stage, where you get your hopes up then fall
-    // into depression, Also known has bitmaps and upcases.
-    uint32_t bitmap_cluster;
+    uint32_t bitmap_first_cluster;
     uint64_t bitmap_size;
-    uint32_t upcase_cluster;
-    uint64_t upcase_size;
-} mount_t;
+    uint8_t* bitmap_cahce;          // optional
 
-// btw: bitmaps track which clusters are free (0) or taken (1), 1 bit per cluster!
+    uint16_t upcase_table[65536];   // 128 KB (131072 B)
+} exfat_vol;
+
 typedef struct __attribute__((packed)) {
-    uint8_t entry_type;             // 0x81
-    uint8_t flags;
-    uint8_t reserved[18];           // thought mainstream operating systems aren't bloated
-                                    // enough? MORE RESERVED ZEROS :D
-    uint32_t first_cluster;         // first cluster in a bitmap
-    uint64_t data_length;           // size of bitmap in bytes
-} bitmap;
-
-// upcases
-typedef struct __attribute__((packed)) {
-    uint8_t entry_type;             // is 0x82
-    uint8_t reserved1;              // guess what, more zeros.
-    uint32_t checksum;              // checksum, idk the magic.
-    uint8_t reserved[12];           // OH GOD MORE ZEROS HELP ME
-    uint32_t first_cluster;         // first cluster of the upcase table
-    uint64_t size;                  // size of table;
-} upcase;
-
-typedef struct {
-    char name[256];
-    uint32_t size;
-    uint8_t is_dir;
+    uint8_t  entry;          // 0x82
+    uint8_t  nothing1[3];
+    uint32_t checksum;
+    uint8_t  nothing2[12];
     uint32_t first_cluster;
-    uint8_t perm;
-} fs_t;
+    uint64_t data_length;
+} upcase_entry;
 
-// paging macros
-#define PAGE_PRESENT       (1ULL << 0)
-#define PAGE_WRITABLE      (1ULL << 1)
-#define PAGE_USER          (1ULL << 2)
-#define PAGE_WRITE_THROUGH (1ULL << 3)
-#define PAGE_CACHE_DISABLE (1ULL << 4)
-#define PAGE_LARGE         (1ULL << 7)
-#define PAGE_HUGE          (1ULL << 7)
-#define PAGE_NO_EXECUTE    (1ULL << 63)
-#define PTE_NX             (1ULL << 63)
-#define PAGE_ADDRESS_MASK  0x000FFFFFFFFFF000ULL
-#define PTE_ADDR_MASK      0x000FFFFFFFFFF000ULL
-#define MSR_IA32_EFER      0xC0000080
-#define EFER_NXE           (1ULL << 11)
-#define DATA_AMOUNT        8192
-#define PAGE_USER_FLAGS    (PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER)
+typedef struct __attribute__((packed)) {
+    uint16_t year;   // e.g., 2026
+    uint8_t  month;  // 1-12
+    uint8_t  day;    // 1-31
+    uint8_t  hour;   // 0-23
+    uint8_t  minute; // 0-59
+    uint8_t  second; // 0-59 (combines 2-sec resolution + 10ms increment)
+} exfat_datetime;
 
-#define ALIGN_UP(x, align)   (((x) + ((align) - 1)) & ~((align) - 1))
-#define ALIGN_DOWN(x, align) ((x) & ~((align) - 1))
+typedef struct __attribute__((packed)) {
+    uint8_t entry_type;
+    uint8_t payload[31];
+} dir_slot;
 
-#define PAGE_SIZE          0x1000
-
-void      *map_kernel_mmio(uint64_t phys_addr, size_t size);
-void      cleanup_pages(void);
-void      init_memory(void);
-void      init_vmm(void);
-uint64_t  alloc_page(void);
-void      free_page(uintptr_t phys_addr);
-bool      map_page(uintptr_t virt_addr, uintptr_t phys_addr, uint64_t flags);
-uintptr_t unmap_page(uintptr_t virt_addr);
-void      setup_ring3_memory(uint64_t user_code_virt, uint64_t user_stack_virt, const uint8_t *user_code, size_t code_size);
-uintptr_t create_pml4(void);
-bool      map_page_pml4(uintptr_t pml4_phys, uintptr_t virt_addr, uintptr_t phys_addr, uint64_t flags);
-uintptr_t unmap_page_pml4(uintptr_t pml4_phys, uintptr_t virt_addr);
-void      destroy_pml4(uintptr_t pml4_phys);
-void      zero_page_4k(void *virt_addr);
-
-// pcie, sata, usb or some io shit
-void     pcie_init_system(uint64_t v_addr, uint8_t start_bus, uint8_t end_bus);
-void     init_pcie(void);
-uint32_t pcie_read32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset);
-void     pcie_write32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_offset, uint32_t value);
+typedef struct __attribute__((packed)) {
+    const exfat_vol *vol;
+    uint32_t curr_cluster;
+    uint32_t curr_sector;
+    size_t   slot_in_sector;
+    bool     no_fat_chain;
+    uint8_t  sec_buf[4096];
+    bool     sector_loaded;
+} dir_cursor;
 
 typedef struct {
-    uint64_t address;
+    char     name[256];
     uint64_t size;
-    bool is_mmio;
-    bool is_64bit;
-} pci_bar_t;
+    uint16_t attr;
+} file;
 
-void init_pci_ecam(uintptr_t rsdp_phys_addr);
+typedef struct {
+    int (*mount)(exfat_vol* vol, uint64_t lba);
+    int (*read)(exfat_vol* vol, char* filename, void* out, size_t max);
+    int (*write)(exfat_vol* vol, const char* filename, const void* data, size_t len);
+    int (*create)(exfat_vol* vol, const char* filename);
+    int (*mkdir)(exfat_vol* vol, const char* path);
+    int (*chdir)(exfat_vol* vol, const char* path);
+    int (*list_dir)(exfat_vol* vol, const char* dir_path, file* out_entries, size_t max_entries);
+    int (*delete)(exfat_vol *vol, const char *filename);
+    int (*append)(exfat_vol *vol, const char *filename, const void *data, size_t len);
+    bool (*exists)(exfat_vol *vol, const char *filename);
+} exfat_vtable;
+extern const exfat_vtable exfat;
 
-uint32_t pci_read_32(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset);
-void     pci_write_32(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset, uint32_t val);
-uint16_t pci_read_16(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset);
-uint8_t  pci_read_8(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset);
+typedef struct {
+    int (*create)(char* filename);
+    int (*read)(char* filename, void* buffer, size_t size);
+    int (*write)(char* filename, void* buffer, size_t size);
+    int (*delete)(char* filename);
+    int (*mkdir)(const char* path);
+    int (*chdir)(const char* path);
+    bool (*exists)(char* filename);
+} vfs_vtable;
+extern const vfs_vtable fs;
 
-void      pci_enable_device(uint8_t bus, uint8_t slot, uint8_t func);
-pci_bar_t pci_get_bar(uint8_t bus, uint8_t slot, uint8_t func, uint8_t bar_index);
-bool      pci_find_ahci(uint8_t *out_bus, uint8_t *out_slot, uint8_t *out_func, uint64_t *out_bar5_phys);
+#define NVME_PAGE_SIZE          4096ULL
+#define NVME_PRP_ENTRIES        (NVME_PAGE_SIZE / sizeof(uint64_t))
+#define NVME_ADMIN_QUEUE_DEPTH  64u
+#define NVME_IO_QUEUE_DEPTH     128u
+#define NVME_MAX_CONTROLLERS    8
+#define NVME_MAX_NAMESPACES     16
 
-// sata and ahci
-void     ahci_sata_init(uintptr_t ecam_base_addr);
-int      ahci_exec_cmd(uint32_t port_num, uint64_t lba, uint32_t count, uint8_t write, uintptr_t buf_phys);
+#define PCI_CFG_COMMAND         0x04u
+#define PCI_CMD_MEM_SPACE       (1u << 1)
+#define PCI_CMD_BUS_MASTER      (1u << 2)
+#define PCI_CFG_BAR0            0x10u
 
-int      ata_select_drive(uint8_t drive);
-uint8_t  ata_current_drive(void);
-int      ata_drive_present(uint8_t drive);
-uint64_t ata_drive_sector_count(uint8_t drive);
-int      ata_read_sector(uint8_t drive, uint64_t lba, uint8_t *buffer);
-int      ata_write_sector(uint8_t drive, uint64_t lba, const uint8_t *buffer);
-void     ata_probe_devices(void);
-void     sata_init(uintptr_t ecam_base_addr);
+#define NVME_REG_CAP            0x0000ULL
+#define NVME_REG_VS             0x0008ULL
+#define NVME_REG_INTMS          0x000CULL
+#define NVME_REG_INTMC          0x0010ULL
+#define NVME_REG_CC             0x0014ULL
+#define NVME_REG_CSTS           0x001CULL
+#define NVME_REG_AQA            0x0024ULL
+#define NVME_REG_ASQ            0x0028ULL
+#define NVME_REG_ACQ            0x0030ULL
+#define NVME_REG_DBS            0x1000ULL
 
-// exfat
-uint8_t get_perm(mount_t *vol, uint32_t dir_cluster, const char *target_name, uint8_t default_perm);
-int     mount(mount_t *vol, uint8_t *cluster_buf);
-int     create_file(mount_t *vol, const char *name);
-int     write_file(mount_t *vol, const char *name, const uint8_t *data, uint64_t size);
-int     read_file(mount_t *vol, const char *name, uint8_t *out_buf, uint64_t max_size, uint64_t *bytes_read_out);
-int     read_file_at(mount_t *vol, const char *name, uint8_t *out_buf, uint64_t offset, uint64_t size, uint64_t *bytes_read_out);
-int     append_file(mount_t *vol, const char *name, const uint8_t *data, uint64_t size);
-int     create_dir(mount_t *vol, const char *path);
-int     delete_file(mount_t *vol, const char *name);
-int     change_dir(mount_t *vol, const char *path);
-void    get_cwd(char *buffer, int size);
+#define NVME_CC_EN              (1u << 0)
+#define NVME_CC_SHN_NORMAL      (1u << 14)
+#define NVME_CC_IOSQES_SHIFT    16u
+#define NVME_CC_IOCQES_SHIFT    20u
 
-// vfs
-int  fs_mount(void);
-int  fs_get_size(char *filename, uint32_t *size);
-int  fs_create(char *filename);
-int  fs_read(char *filename, char *data, uint64_t size);
-int  fs_write(char *filename, char *data, uint64_t size);
-int  fs_append_raw(char *filename, uint8_t *data, uint64_t size);
-bool fs_exists(char *filename);
-int  fs_write_force(char *filename, char *data, uint64_t size);
-int  fs_list(char *path, fs_t *out, int max_entries);
-int  fs_mkdir(char *path);
-int  fs_chdir(char *path);
-void fs_get_dir(char *buffer, int size);
-int  fs_delete(char *filename);
-int  fs_read_raw(char *filename, uint8_t *buffer, uint64_t size);
-int  fs_write_raw(char *filename, uint8_t *buffer, uint64_t size);
-int  fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t size);
+#define NVME_CSTS_RDY           (1u << 0)
+#define NVME_CSTS_CFS           (1u << 1)
+#define NVME_CSTS_SHST_MASK     (0x3u << 2)
+#define NVME_CSTS_SHST_DONE     (0x2u << 2)
 
-// usb (just xhci, wait usb 4 exists?)
+#define NVME_ADMIN_DELETE_IO_SQ 0x00u
+#define NVME_ADMIN_CREATE_IO_SQ 0x01u
+#define NVME_ADMIN_DELETE_IO_CQ 0x04u
+#define NVME_ADMIN_CREATE_IO_CQ 0x05u
+#define NVME_ADMIN_IDENTIFY     0x06u
+#define NVME_ADMIN_SET_FEATURES 0x09u
+#define NVME_ADMIN_GET_FEATURES 0x0Au
+
+#define NVME_NVM_FLUSH          0x00u
+#define NVME_NVM_WRITE          0x01u
+#define NVME_NVM_READ           0x02u
+
+#define NVME_CNS_NAMESPACE      0x00u
+#define NVME_CNS_CONTROLLER     0x01u
+
+#define NVME_FEAT_NUM_QUEUES    0x07u
+
+typedef struct __attribute__((packed)) {
+    uint32_t cdw0;
+    uint32_t nsid;
+    uint64_t rsvd2;
+    uint64_t mptr;
+    uint64_t prp1;
+    uint64_t prp2;
+    uint32_t cdw10;
+    uint32_t cdw11;
+    uint32_t cdw12;
+    uint32_t cdw13;
+    uint32_t cdw14;
+    uint32_t cdw15;
+} nvme_sqe_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t dw0;
+    uint32_t dw1;
+    uint16_t sq_head;
+    uint16_t sq_id;
+    uint16_t cmd_id;
+    uint16_t status_phase;
+} nvme_cqe_t;
+
+typedef struct __attribute__((packed)) {
+    uint16_t ms;
+    uint8_t  ds;
+    uint8_t  rp;
+} nvme_lbaf_t;
+
+typedef struct __attribute__((packed)) {
+    uint64_t    nsze;
+    uint64_t    ncap;
+    uint64_t    nuse;
+    uint8_t     nsfeat;
+    uint8_t     nlbaf;
+    uint8_t     flbas;
+    uint8_t     rsvd_11_25[15];
+    uint8_t     rsvd_26_127[102];
+    nvme_lbaf_t lbaf[16];
+    uint8_t     rsvd_192_4095[3904];
+} nvme_id_ns_t;
+
+typedef struct __attribute__((packed)) {
+    uint16_t vid;
+    uint16_t ssvid;
+    char     sn[20];
+    char     mn[40];
+    char     fr[8];
+    uint8_t  rab;
+    uint8_t  ieee[3];
+    uint8_t  cmic;
+    uint8_t  mdts;
+    uint8_t  rsvd_78_255[178];
+    uint8_t  rsvd_256_511[256];
+    uint8_t  rsvd_512_4095[3584];
+} nvme_id_ctrl_t;
+
+typedef struct {
+    uint16_t  qid;
+    uint16_t  depth;
+    uint16_t  sq_tail;
+    uint16_t  cq_head;
+    uint16_t  next_cid;
+    uint8_t   cq_phase;
+    uint64_t  sq_phys;
+    nvme_sqe_t *sq_virt;
+    uint64_t  cq_phys;
+    nvme_cqe_t *cq_virt;
+    uint64_t  prp_list_phys;
+    uint64_t *prp_list_virt;
+    uintptr_t sq_db;
+    uintptr_t cq_db;
+} nvme_queue_t;
+
+typedef struct nvme_controller nvme_controller_t;
+typedef struct nvme_block_dev  nvme_block_dev_t;
+
+typedef struct {
+    int  (*read)(nvme_block_dev_t *dev, uint64_t lba, uint32_t count, void *dst);
+    int  (*write)(nvme_block_dev_t *dev, uint64_t lba, uint32_t count, const void *src);
+    int  (*flush)(nvme_block_dev_t *dev);
+} nvme_block_ops_t;
+
+typedef struct {
+    int  (*reset)(nvme_controller_t *ctrl);
+    int  (*submit)(nvme_controller_t *ctrl, nvme_queue_t *q, const nvme_sqe_t *cmd,
+                   uint32_t timeout_ms, nvme_cqe_t *cqe_out);
+    void (*shutdown)(nvme_controller_t *ctrl);
+} nvme_ctrl_ops_t;
+
+struct nvme_block_dev {
+    const nvme_block_ops_t *ops;
+    nvme_controller_t      *ctrl;
+    uint32_t                nsid;
+    uint32_t                block_size;
+    uint64_t                block_count;
+    bool                    present;
+};
+
+struct nvme_controller {
+    const nvme_ctrl_ops_t  *ops;
+    bool                    initialized;
+    uint8_t                 bus;
+    uint8_t                 dev;
+    uint8_t                 func;
+    uintptr_t               bar0_virt;
+    uint64_t                bar0_phys;
+    size_t                  bar0_size;
+    uint32_t                db_stride_bytes;
+    uint32_t                mps_bytes;
+    uint32_t                max_xfer_bytes;
+    uint32_t                timeout_ms_default;
+    nvme_queue_t            admin_q;
+    nvme_queue_t            io_q;
+    uint32_t                num_ns;
+    nvme_block_dev_t        ns[NVME_MAX_NAMESPACES];
+};
+
+extern const nvme_ctrl_ops_t  nvme_default_ctrl_ops;
+extern const nvme_block_ops_t nvme_default_block_ops;
+typedef struct {
+    int               (*probe)(uint8_t bus, uint8_t dev, uint8_t func);
+    int               (*reset)(nvme_controller_t *ctrl);
+    int               (*submit)(nvme_controller_t *ctrl, nvme_queue_t *q, const nvme_sqe_t *cmd,
+                                uint32_t timeout_ms, nvme_cqe_t *cqe_out);
+    nvme_block_dev_t *(*get_block_dev)(int ctrl_idx, uint32_t ns_idx);
+    int               (*read)(uint8_t drive, uint64_t lba, uint8_t *buffer);
+    int               (*write)(uint8_t drive, uint64_t lba, const uint8_t *buffer);
+    int               (*flush)(nvme_block_dev_t *dev);
+    void              (*shutdown_ctrl)(nvme_controller_t *ctrl);
+    void              (*shutdown_all)(void);
+    void              (*tick_ms)(void);
+    void              (*add_ms)(uint64_t ms);
+} nvme_vtable_t;
+extern const nvme_vtable_t nvme;
+
+typedef struct {
+    int (*read)(uint8_t drive, uint64_t lba, uint8_t *buffer);
+    int (*write)(uint8_t drive, uint64_t lba, const uint8_t *buffer);
+} disk_vtable_t;
+
+extern const disk_vtable_t disk;
+
+#define NVME_PAGE_SIZE          4096ULL
+#define NVME_MAX_CHUNK_PAGES    16u
+#define NVME_PRP_ENTRIES        (NVME_PAGE_SIZE / sizeof(uint64_t))
+
+// copied everyrrthing in my old driver lol
 #define XHCI_USBCMD               0x00u
 #define XHCI_USBSTS               0x04u
 #define XHCI_CRCR                 0x18u
@@ -436,6 +773,9 @@ int  fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t s
 #define KEY_DOWN    0x94
 #define KEY_UP      0x95
 
+#define ALIGN_UP(x, align)   (((x) + ((align) - 1)) & ~((align) - 1))
+#define ALIGN_DOWN(x, align) ((x) & ~((align) - 1))
+
 #define CTX_SLOT_DW0(route, speed, mtt, hub, entries) \
     (((uint32_t)(route) & 0xFFFFFu) | (((uint32_t)(speed) & 0xFu) << 20) | \
      (((uint32_t)(mtt) & 1u) << 25) | (((uint32_t)(hub) & 1u) << 26) | \
@@ -443,11 +783,6 @@ int  fs_read_raw_at(char *filename, uint8_t *buffer, uint64_t offset, uint64_t s
 
 #define CTX_SLOT_DW1(rh_port, num_ports) \
     ((((uint32_t)(rh_port) & 0xFFu) << 16) | (((uint32_t)(num_ports) & 0xFFu) << 24))
-
-#define CTX_EP_DW1(err_cnt, ep_type, hid, max_burst, mps) \
-    ((((uint32_t)(err_cnt) & 0x3u) << 1) | (((uint32_t)(ep_type) & 0x7u) << 3) | \
-     (((uint32_t)(hid) & 1u) << 7) | (((uint32_t)(max_burst) & 0xFFu) << 8) | \
-     (((uint32_t)(mps) & 0xFFFFu) << 16))
 
 typedef uint64_t phys_addr_t;
 
@@ -547,386 +882,75 @@ extern size_t       g_key_tail;
 extern uint8_t      g_prev_keys[6];
 extern uint8_t      g_prev_mouse_buttons;
 
-extern drive_type_t g_active_drive;
+#define BLOCK_SIZE 512
 extern uint8_t     *g_msc_bounce_buf;
 extern phys_addr_t  g_msc_bounce_phys;
 
-void *dma_alloc_pages(size_t size, phys_addr_t *out_phys);
-void dma_free_pages(void *virt, size_t size);
-
-void key_push(char c);
-bool key_pop(char *out);
-void hid_set_fn_state(bool pressed);
-void hid_toggle_fn_state(void);
-bool hid_get_fn_state(void);
-char hid_usage_to_ascii_ex(uint8_t usage, bool shift, bool caps_lock);
-char hid_usage_to_ascii(uint8_t usage, bool shift);
-
-void ring_init(xhci_ring_t *r, xhci_trb_t *buf, phys_addr_t phys);
-void ring_enqueue(xhci_ring_t *r, uint64_t param, uint32_t status, uint32_t ctrl_no_cycle);
-void ring_doorbell(xhci_ctrl_t *hc, uint32_t slot_id, uint32_t target);
-
-bool xhci_wait_event(xhci_ctrl_t *hc, uint32_t expected_type, xhci_trb_t *out_evt);
-uint32_t xhci_port_speed(xhci_ctrl_t *hc, uint32_t port_id);
-uint16_t xhci_default_ep0_mps(uint32_t speed);
-bool xhci_init(xhci_ctrl_t *hc, volatile uint8_t *mmio_base);
-bool xhci_reset_port(xhci_ctrl_t *hc, uint32_t port_id);
-
-bool usb_control_transfer(usb_device_t *dev,
-                          uint8_t bmRequestType, uint8_t bRequest,
-                          uint16_t wValue, uint16_t wIndex, uint16_t wLength,
-                          void *data_buf, phys_addr_t data_phys);
-
-bool xhci_configure_ep_in(usb_device_t *dev, uint8_t interval_exp);
-bool xhci_configure_msc_endpoints(usb_device_t *dev);
-void hid_queue_kbd_poll(usb_device_t *dev);
-void hid_queue_mouse_poll(usb_device_t *dev);
-bool hid_init_device(usb_device_t *dev, uint8_t iface_subclass, uint8_t iface_proto, uint8_t iface_num);
-void hid_process_kbd_report_ex(const uint8_t *rpt, uint16_t len);
-void hid_process_kbd_report(const uint8_t rpt[8]);
-void hid_process_mouse_report(const uint8_t rpt[4]);
-void hid_poll_events(void);
-
-bool msc_bulk_transfer(usb_device_t *dev, bool dir_in,
-                       void *buf, phys_addr_t phys, uint32_t len);
-bool msc_scsi_command(usb_device_t *dev, const uint8_t *cdb, uint8_t cdb_len,
-                      bool data_in, void *data_buf, phys_addr_t data_phys, uint32_t data_len);
-bool msc_init_device(usb_device_t *dev);
-
-bool usb_enumerate_slot(xhci_ctrl_t *hc, uint8_t port_id, usb_device_t *out_dev);
-bool xhci_find_controller(uint64_t *out_bar0_phys);
-
-bool usb_msc_present(void);
-uint64_t usb_msc_sector_count(void);
-bool usb_msc_ensure_bounce(void);
-int usb_msc_read_sector(uint64_t lba, uint8_t *buffer);
-int usb_msc_write_sector(uint64_t lba, const uint8_t *buffer);
-
-int init_keyboard(void);
-char get_key(void);
-void emit_char(char c, bool mask);
-
-// date and time RTC
-void init_rtc_time(void);
-void update_time(void);
-uint64_t get_epoch_seconds(void);
-char* get_time(void);
-char* get_date(void);
-
-// serial
-void init_serial(void);
-void sprintf(const char *fmt, ...);
-void sleep_ms(uint64_t ms);
-
-// registers, and one init syscall function
-void init_syscalls(void);
-
-// elf
-typedef enum {
-    ELF_OK = 0,
-    ELF_INVALID_MAGIC,
-    ELF_UNSUPPORTED_CLASS,
-    ELF_UNSUPPORTED_DATA_ENCODING,
-    ELF_UNSUPPORTED_VERSION,
-    ELF_UNSUPPORTED_TYPE,
-    ELF_UNSUPPORTED_MACHINE,
-    ELF_INVALID_PROGRAM_HEADER_OFFSET,
-    ELF_INVALID_SECTION_HEADER_OFFSET,
-    ELF_INVALID_PROGRAM_HEADER_SIZE,
-    ELF_INVALID_SECTION_HEADER_SIZE,
-    ELF_INVALID_PROGRAM_HEADER_COUNT,
-    ELF_INVALID_SECTION_HEADER_COUNT,
-    ELF_INVALID_SECTION_NAME_STRING_TABLE_INDEX,
-    ELF_UNSUPPORTED_OSABI
-} status;
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
 
 typedef struct {
-    uint64_t entry;
-    uint64_t stack_top;
-    uint8_t  osabi;
-    uint64_t min_vaddr;
-    uint64_t max_vaddr;
-    uint64_t cr3;
-    uint64_t parent_cr3;
-    bool owns_pml4;
-} elf_process_t;
-
-#define USER_STACK_TOP   0x00007FFFFFF00000ULL
-#define USER_STACK_PAGES 4
-
-static const uint8_t magic[4] = { 0x7F, 'E', 'L', 'F' };
-#define CLASS64 2
-#define WINDOGE_MARK 0x44 // literally just 'D' for doge, for some reason
-                          // i considered 0x55 for the FIVE FIVE
-
-#define ELFDATA2LSB 1     // Little-endian (x86_64, ARM64, RISC-V)
-#define EV_CURRENT  1     // Current ELF version
-
-// what is this like
-#define ET_EXEC     2     // static executable
-#define ET_DYN      3     // shared object / PIE executable
-
-// target arch
-#define EM_X86_64   0x3E  // AMD x86-64
-#define EM_AARCH64  0xB7  // ARM 64-bit
-#define EM_RISCV    0xF3  // RISC-V
-
-// header types
-#define PT_NULL     0     // unused entry
-#define PT_LOAD     1     // loadable segment (map into memory)
-#define PT_DYNAMIC  2     // dynamic linking info
-#define PT_INTERP   3     // path to dynamic linker
-#define PT_NOTE     4     // auxiliary info
-#define PT_PHDR     6     // program header table itself
-
-// segment permissions
-#define PF_X        0x1   // you can run this
-#define PF_W        0x2   // you can write this
-#define PF_R        0x4   // you only can read and not do shit
-
-// oh look another header for the GOD DAMN HEADER PILE
-typedef struct {
-    uint8_t  e_ident[16];  // magic bytes & metadata
-    uint16_t e_type;       // object file type (ET_EXEC, etc.)
-    uint16_t e_machine;    // target ISA (EM_X86_64, etc.)
-    uint32_t e_version;    // ELF version (EV_CURRENT)
-    uint64_t e_entry;      // virtual address of entry point (_start)
-    uint64_t e_phoff;      // file offset to Program Header table
-    uint64_t e_shoff;      // file offset to Section Header table
-    uint32_t e_flags;      // architecture-specific flags
-    uint16_t e_ehsize;     // size of this header (64 bytes)
-    uint16_t e_phentsize;  // size of one Program Header (56 bytes)
-    uint16_t e_phnum;      // number of Program Headers
-    uint16_t e_shentsize;  // size of one Section Header (64 bytes)
-    uint16_t e_shnum;      // number of Section Headers
-    uint16_t e_shstrndx;   // section header string table index
-} __attribute__((packed)) Elf64_Ehdr;
+    bool (*bulk_transfer)(usb_device_t *dev, bool dir_in,
+                          void *buf, phys_addr_t phys, uint32_t len);
+    bool (*scsi_command)(usb_device_t *dev, const uint8_t *cdb, uint8_t cdb_len,
+                         bool data_in, void *data_buf, phys_addr_t data_phys,
+                         uint32_t data_len);
+    bool (*init_device)(usb_device_t *dev);
+    bool (*present)(void);
+    uint64_t (*sector_count)(void);
+    bool (*ensure_bounce)(void);
+    int (*read_sector)(uint64_t lba, uint8_t *buffer);
+    int (*write_sector)(uint64_t lba, const uint8_t *buffer);
+} xhci_msc_vtable;
 
 typedef struct {
-    uint32_t p_type;       // segment type (PT_LOAD, etc.)
-    uint32_t p_flags;      // permissions (PF_R, PF_W, PF_X)
-    uint64_t p_offset;     // offset of segment data in file
-    uint64_t p_vaddr;      // target virtual address in userland
-    uint64_t p_paddr;      // physical address (ignored for user apps)
-    uint64_t p_filesz;     // bytes to copy from file
-    uint64_t p_memsz;      // total bytes in memory (p_memsz - p_filesz = .bss)
-    uint64_t p_align;      // segment alignment in memory/file
-} __attribute__((packed)) Elf64_Phdr;
-
-int run(char* filename, size_t file_size, int argc, char** argv);
-
-// sound
-void speaker_beep(uint32_t hz, uint32_t duration_ms);
-void speaker_play(uint32_t hz);
-void speaker_stop(void);
-
-// user accounts
-#define MAX_USERS    16
-#define MAX_USERNAME 32
-#define USER_INVALID 0xFF
-
-typedef struct __attribute__((packed)) {
-    uint8_t  active;
-    uint8_t  uid;
-    uint8_t  is_admin;
-    char     username[MAX_USERNAME];
-    uint64_t pass_hash;
-} user_t;
-
-void    users_init(void);
-int     user_login(const char *username, const char *password);
-void    user_logout(void);
-uint8_t user_current_uid(void);
-uint8_t user_is_admin(void);
-const char *user_current_name(void);
-int     user_add(const char *username, const char *password, uint8_t is_admin);
-int     user_remove(const char *username);
-int     user_passwd(const char *username, const char *new_password);
-
-// power acpi
-void reboot(void);
-void shutdown(void);
-
-// internet device register
-#define NET_CTRL    0x00000
-#define NET_STATUS  0x00008
-#define NET_EECD    0x00010
-#define NET_EERD    0x00014
-#define NET_ICR     0x000C0
-#define NET_IMS     0x000D0
-#define NET_IMC     0x000D8
-#define NET_RCTL    0x00100
-#define NET_TCTL    0x00400
-#define NET_TIPG    0x00410
-
-#define NET_RDBAL   0x02800
-#define NET_RDBAH   0x02804
-#define NET_RDLEN   0x02808
-#define NET_RDH     0x02810
-#define NET_RDT     0x02818
-
-#define NET_TDBAL   0x03800
-#define NET_TDBAH   0x03804
-#define NET_TDLEN   0x03808
-#define NET_TDH     0x03810
-#define NET_TDT     0x03818
-
-#define NET_MTA     0x05200
-#define NET_RAL     0x05400
-#define NET_RAH     0x05404
-
-#define CTRL_FD             (1 << 0)
-#define CTRL_LRST           (1 << 3)
-#define CTRL_ASDE           (1 << 5)
-#define CTRL_SLU            (1 << 6)
-#define CTRL_ILOS           (1 << 7)
-#define CTRL_FRCSPD         (1 << 11)
-#define CTRL_FRCDPLX        (1 << 12)
-#define CTRL_RST            (1 << 26)
-#define CTRL_RFCE           (1 << 27)
-#define CTRL_TFCE           (1 << 28)
-#define CTRL_VME            (1 << 30)
-#define CTRL_PHY_RST        (1 << 31)
-
-#define STATUS_FD           (1 << 0)
-#define STATUS_LU           (1 << 1)
-#define STATUS_TXOFF        (1 << 4)
-#define STATUS_TBIMODE      (1 << 5)
-#define STATUS_SPEED_10     (0 << 6)
-#define STATUS_SPEED_100    (1 << 6)
-#define STATUS_SPEED_1000   (2 << 6)
-
-#define RCTL_EN             (1 << 1)
-#define RCTL_SBP            (1 << 2)
-#define RCTL_UPE            (1 << 3)
-#define RCTL_MPE            (1 << 4)
-#define RCTL_LPE            (1 << 5)
-#define RCTL_LBM_NONE       (0 << 6)
-#define RCTL_LBM_PHY        (3 << 6)
-#define RCTL_RDMTS_HALF     (0 << 8)
-#define RCTL_RDMTS_QUARTER  (1 << 8)
-#define RCTL_RDMTS_EIGHTH   (2 << 8)
-#define RCTL_BAM            (1 << 15)
-#define RCTL_VFE            (1 << 18)
-#define RCTL_CFIEN          (1 << 19)
-#define RCTL_CFI            (1 << 20)
-#define RCTL_DPF            (1 << 22)
-#define RCTL_PMCF           (1 << 23)
-#define RCTL_BSEX           (1 << 25)
-#define RCTL_SECRC          (1 << 26)
-
-#define RCTL_BSIZE_2048     (0 << 16)
-#define RCTL_BSIZE_1024     (1 << 16)
-#define RCTL_BSIZE_512      (2 << 16)
-#define RCTL_BSIZE_256      (3 << 16)
-#define RCTL_BSIZE_16384    ((1 << 16) | RCTL_BSEX)
-#define RCTL_BSIZE_8192     ((2 << 16) | RCTL_BSEX)
-#define RCTL_BSIZE_4096     ((3 << 16) | RCTL_BSEX)
-
-#define TCTL_EN             (1 << 1)
-#define TCTL_PSP            (1 << 3)
-#define TCTL_CT_SHIFT       4
-#define TCTL_COLD_SHIFT     12
-#define TCTL_SWXOFF         (1 << 22)
-#define TCTL_RTLC           (1 << 24)
-#define TCTL_NRTU           (1 << 25)
-
-#define INT_TXDW            (1 << 0)
-#define INT_TXQE            (1 << 1)
-#define INT_LSC             (1 << 2)
-#define INT_RXSEQ           (1 << 3)
-#define INT_RXDMT0          (1 << 4)
-#define INT_RXO             (1 << 6)
-#define INT_RXT0            (1 << 7)
-#define INT_MDAC            (1 << 9)
-#define INT_RXCFG           (1 << 10)
-#define INT_PHYINT          (1 << 12)
-#define INT_TXD_LOW         (1 << 15)
-#define INT_SRPD            (1 << 16)
-
-#define RXD_STAT_DD         (1 << 0)
-#define RXD_STAT_EOP        (1 << 1)
-
-#define TXD_CMD_EOP         (1 << 0)
-#define TXD_CMD_IFCS        (1 << 1)
-#define TXD_CMD_RS          (1 << 3)
-#define TXD_STAT_DD         (1 << 0)
-
-#define RAH_AV              (1 << 31)
+    bool (*init_device)(usb_device_t *dev, uint8_t iface_subclass,
+                        uint8_t iface_proto, uint8_t iface_num);
+    void (*queue_kbd_poll)(usb_device_t *dev);
+    void (*queue_mouse_poll)(usb_device_t *dev);
+    void (*poll_events)(void);
+    void (*process_kbd_report_ex)(const uint8_t *rpt, uint16_t len);
+    void (*process_kbd_report)(const uint8_t rpt[8]);
+    void (*process_mouse_report)(const uint8_t rpt[4]);
+    void (*set_fn_state)(bool pressed);
+    void (*toggle_fn_state)(void);
+    bool (*get_fn_state)(void);
+    char (*usage_to_ascii_ex)(uint8_t usage, bool shift, bool caps_lock);
+    char (*usage_to_ascii)(uint8_t usage, bool shift);
+    void (*key_push)(char c);
+    bool (*key_pop)(char *out);
+    int (*init_keyboard)(void);
+    char (*get_key)(void);
+} xhci_hid_vtable;
 
 typedef struct {
-    volatile uint64_t addr;
-    volatile uint16_t length;
-    volatile uint16_t checksum;
-    volatile uint8_t  status;
-    volatile uint8_t  errors;
-    volatile uint16_t special;
-} __attribute__((packed)) net_rx_desc_t;
+    void *(*dma_alloc_pages)(size_t size, phys_addr_t *out_phys);
+    void (*dma_free_pages)(void *virt, size_t size);
+    void (*ring_init)(xhci_ring_t *r, xhci_trb_t *buf, phys_addr_t phys);
+    void (*ring_enqueue)(xhci_ring_t *r, uint64_t param, uint32_t status,
+                       uint32_t ctrl_no_cycle);
+    void (*ring_doorbell)(xhci_ctrl_t *hc, uint32_t slot_id, uint32_t target);
+    bool (*find_controller)(uint64_t *out_bar0_phys);
+    bool (*init)(xhci_ctrl_t *hc, volatile uint8_t *mmio_base);
+    bool (*wait_event)(xhci_ctrl_t *hc, uint32_t expected_type,
+                       xhci_trb_t *out_evt);
+    uint32_t (*port_speed)(xhci_ctrl_t *hc, uint32_t port_id);
+    uint16_t (*default_ep0_mps)(uint32_t speed);
+    bool (*reset_port)(xhci_ctrl_t *hc, uint32_t port_id);
+    bool (*configure_ep_in)(usb_device_t *dev, uint8_t interval_exp);
+    bool (*configure_msc_endpoints)(usb_device_t *dev);
+    bool (*enumerate_slot)(xhci_ctrl_t *hc, uint8_t port_id,
+                         usb_device_t *out_dev);
+    bool (*control_transfer)(usb_device_t *dev,
+                             uint8_t bmRequestType, uint8_t bRequest,
+                             uint16_t wValue, uint16_t wIndex, uint16_t wLength,
+                             void *data_buf, phys_addr_t data_phys);
+    const xhci_hid_vtable *hid;
+    const xhci_msc_vtable *msc;
+} xhci_vtable;
 
-typedef struct {
-    volatile uint64_t addr;
-    volatile uint16_t length;
-    volatile uint8_t  cso;
-    volatile uint8_t  cmd;
-    volatile uint8_t  status;
-    volatile uint8_t  css;
-    volatile uint16_t special;
-} __attribute__((packed)) net_tx_desc_t;
-
-extern uint8_t net_mac[6];
-
-void net_init(uintptr_t bar0_virt);
-int net_send(const void *data, uint16_t len);
-int net_recv(void *out_buf, uint16_t max_len);
-int net_ping_ipv4(const uint8_t dst_ip[4], uint32_t timeout_ms);
-int net_resolve_ipv4(const char *hostname, uint8_t address[4], uint32_t timeout_ms);
-int tcp_connect(const uint8_t dst_ip[4], const uint8_t dst_mac[6],
-                uint16_t dst_port, uint32_t timeout_ms);
-int tcp_send(const void *data, uint16_t len);
-int tcp_recv(void *buffer, uint16_t capacity, uint32_t timeout_ms);
-void tcp_close(void);
-bool net_test_tcp_https(const uint8_t gw_mac[6]);
-void net_irq_handler(void);
-void start_network(void);
-void test_networking(void);
-
-// nvme
-int          init_nvme(uint64_t nvme_bar0, uint64_t nvme_bar1);
-bool         nvme_read(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
-bool         nvme_write(uint64_t lba, uint32_t blocks, uint64_t phys_addr);
-
-#define NVME_REG_CAP    0x0000U
-#define NVME_REG_VS     0x0008U
-#define NVME_REG_CC     0x0014U
-#define NVME_REG_CSTS   0x001CU
-#define NVME_REG_AQA    0x0024U
-#define NVME_REG_ASQ    0x0028U
-#define NVME_REG_ACQ    0x0030U
-#define NVME_REG_DBS    0x1000U
-
-#define NVME_CC_EN      (1U << 0)
-#define NVME_CC_SHN_BIT 14U
-#define NVME_CC_IOSQES  (6U << 16)
-#define NVME_CC_IOCQES  (4U << 20)
-
-#define NVME_CSTS_RDY   (1U << 0)
-#define NVME_CSTS_CFS   (1U << 1)
-
-#define NVME_ADMIN_DEL_IOSQ    0x00U
-#define NVME_ADMIN_CREATE_IOSQ 0x01U
-#define NVME_ADMIN_DEL_IOCQ    0x04U
-#define NVME_ADMIN_CREATE_IOCQ 0x05U
-#define NVME_ADMIN_IDENTIFY    0x06U
-
-#define NVME_IO_WRITE 0x01U
-#define NVME_IO_READ  0x02U
-
-#define NVME_Q_DEPTH 32U
-
-int          storage_select_drive(uintptr_t ecam_base_addr, uint64_t nvme_bar0, uint64_t nvme_bar1);
-drive_type_t storage_drive_type(void);
-int          storage_read_sector(uint64_t lba, uint8_t *buffer);
-int          storage_write_sector(uint64_t lba, const uint8_t *buffer);
+extern const xhci_vtable xhci;
 
 #define MAX_CPUS 256
 
@@ -949,142 +973,9 @@ uint32_t     smp_current_cpu_index(void);
 cpu_local_t *smp_current_cpu(void);
 void         smp_send_ipi(uint32_t target_lapic_id, uint8_t vector);
 void         spin_lock(spinlock_t *lock);
-void         spin_unlock(spinlock_t *lock);
 
-#define TLS13_CT_CHANGE_CIPHER_SPEC  20u
-#define TLS13_CT_ALERT               21u
-#define TLS13_CT_HANDSHAKE           22u
-#define TLS13_CT_APPLICATION_DATA    23u
-
-#define TLS13_VER_1_2_WIRE           0x0303u
-#define TLS13_VER_1_3_EXT            0x0304u
-
-#define TLS13_HS_CLIENT_HELLO        1u
-#define TLS13_HS_SERVER_HELLO        2u
-#define TLS13_HS_ENCRYPTED_EXT       8u
-#define TLS13_HS_CERTIFICATE         11u
-#define TLS13_HS_CERTIFICATE_VERIFY  15u
-#define TLS13_HS_FINISHED            20u
-
-#define TLS13_CIPHER_AES_128_GCM_SHA256       0x1301u
-#define TLS13_CIPHER_AES_256_GCM_SHA384       0x1302u
-#define TLS13_CIPHER_CHACHA20_POLY1305_SHA256 0x1303u
-
-#define TLS13_MAX_FRAGMENT_LEN       16384u
-#define TLS13_MAX_RECORD_WIRE        (16384u + 256u)
-#define TLS13_HASH_MAX_LEN           48u
-#define TLS13_KEY_MAX_LEN            32u
-#define TLS13_IV_MAX_LEN             12u
-
-typedef enum {
-    TLS13_STATE_INIT = 0,
-    TLS13_STATE_WAIT_SH,
-    TLS13_STATE_WAIT_EE,
-    TLS13_STATE_WAIT_CERT,
-    TLS13_STATE_WAIT_CV,
-    TLS13_STATE_WAIT_SF,
-    TLS13_STATE_CONNECTED,
-    TLS13_STATE_CLOSED,
-    TLS13_STATE_ERROR
-} tls13_state_t;
-
-typedef struct {
-    uint8_t key[TLS13_KEY_MAX_LEN];
-    uint8_t iv[TLS13_IV_MAX_LEN];
-    uint64_t seq;
-    size_t key_len;
-    size_t iv_len;
-    bool active;
-} tls13_traffic_key_t;
-
-typedef struct {
-    tls13_state_t state;
-
-    uint16_t cipher_suite;
-    size_t hash_len;
-
-    tls13_traffic_key_t c_hs;
-    tls13_traffic_key_t s_hs;
-
-    tls13_traffic_key_t c_app;
-    tls13_traffic_key_t s_app;
-
-    uint8_t transcript_hash[32];
-
-    uint8_t client_x25519_priv[32];
-    uint8_t client_x25519_pub[32];
-
-    uint8_t server_x25519_pub[32];
-    uint8_t shared_secret[32];
-
-    uint8_t early_secret[32];
-    uint8_t handshake_secret[32];
-    uint8_t master_secret[32];
-
-    uint8_t client_hs_secret[32];
-    uint8_t server_hs_secret[32];
-
-    uint8_t client_app_secret[32];
-    uint8_t server_app_secret[32];
-
-    uint8_t rx_buf[TLS13_MAX_RECORD_WIRE + 64u];
-    size_t rx_len;
-} tls13_conn_t;
-
-typedef struct {
-    uint32_t h[8];
-    uint64_t total_len;
-
-    uint8_t buffer[64];
-    size_t buffer_used;
-} sha256_ctx_t;
-
-typedef struct {
-    sha256_ctx_t inner;
-    sha256_ctx_t outer;
-} hmac_sha256_ctx_t;
-
-#define TLS13_TRANSCRIPT_MAX 65536
-
-typedef struct {
-    uint8_t data[TLS13_TRANSCRIPT_MAX];
-    size_t len;
-} tls13_transcript_t;
-
-void tls13_crypto_random(uint8_t *out, size_t len);
-bool tls13_crypto_x25519_keypair(uint8_t priv[32], uint8_t pub[32]);
-bool tls13_crypto_x25519_shared(uint8_t shared[32], const uint8_t priv[32], const uint8_t peer_pub[32]);
-
-bool tls13_crypto_hkdf_extract(uint16_t cipher_suite,
-                               const uint8_t *salt, size_t salt_len,
-                               const uint8_t *ikm, size_t ikm_len,
-                               uint8_t *out_prk, size_t *out_len);
-
-bool tls13_crypto_hkdf_expand_label(uint16_t cipher_suite,
-                                    const uint8_t *secret, size_t secret_len,
-                                    const char *label,
-                                    const uint8_t *context, size_t context_len,
-                                    uint8_t *out, size_t out_len);
-
-bool tls13_crypto_transcript_hash(uint16_t cipher_suite,
-                                  const uint8_t *transcript, size_t transcript_len,
-                                  uint8_t *out_hash, size_t *out_len);
-
-bool tls13_crypto_aead_encrypt(const tls13_traffic_key_t *tk,
-                               uint8_t inner_content_type,
-                               const uint8_t *plain, size_t plain_len,
-                               const uint8_t *aad, size_t aad_len,
-                               uint8_t *out_cipher, size_t *out_cipher_len);
-
-bool tls13_crypto_aead_decrypt(const tls13_traffic_key_t *tk,
-                               const uint8_t *cipher, size_t cipher_len,
-                               const uint8_t *aad, size_t aad_len,
-                               uint8_t *out_plain_and_type, size_t *out_len);
-
-bool tls13_connect(tls13_conn_t *conn, const uint8_t dst_ip[4], const uint8_t dst_mac[6],
-                   uint16_t dst_port, const char *sni, uint32_t timeout_ms);
-int  tls13_write(tls13_conn_t *conn, const void *data, size_t len);
-int  tls13_read(tls13_conn_t *conn, void *buf, size_t cap, uint32_t timeout_ms);
-void tls13_close(tls13_conn_t *conn);
+int run(char* filename, size_t size, int argc, char** argv);
+void* kmalloc(size_t size);
+void kfree(void* ptr);
 
 #endif

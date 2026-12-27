@@ -1,6 +1,0 @@
-*.img
-*.log
-*.elf
-*.pcap
-programs/bin-x86_64
-kernel/bin-x86_64
