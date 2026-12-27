@@ -47,7 +47,7 @@ To flash to a hard drive:
 
 
 ## Contributing
-Thanks for contributing :) Every PR helps end the RAM crisis :D
+Thanks for contributing :)
 
 You can do anything but remind me if there are alot of or major 
 changes in your fork, thanks :D
