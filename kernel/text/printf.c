@@ -28,7 +28,7 @@ static uint32_t cursor_y = 0;
 static uint32_t background_color = COLOR_BLACK;
 static uint32_t text_color       = COLOR_GRAY;
 static uint32_t default_text_color = COLOR_GRAY;
-static const uint8_t *current_font = vga_text;
+static const uint8_t *current_font = terminus;
 
 static const uint32_t ansi_colors[16] = {
     0x00000000, 0x00AA0000, 0x0000AA00, 0x00AA5500,
@@ -74,28 +74,6 @@ static inline uint32_t read_u32_unaligned(const uint8_t *p) {
     memcpy(&v, p, sizeof(v));
     return v;
 }
-
-#if defined(__x86_64__) || defined(__i386__)
-static inline void io_outb(uint16_t port, uint8_t val) {
-    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
-}
-
-static inline uint8_t io_inb(uint16_t port) {
-    uint8_t ret;
-    __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
-    return ret;
-}
-#else
-static inline void io_outb(uint16_t port, uint8_t val) {
-    (void)port;
-    (void)val;
-}
-
-static inline uint8_t io_inb(uint16_t port) {
-    (void)port;
-    return 0;
-}
-#endif
 
 static inline struct limine_framebuffer *get_fb(void) {
     if (framebuffer_request.response == NULL ||
@@ -409,10 +387,6 @@ void putchar(char c) {
             putchar_at(' ', cursor_x, cursor_y);
             term_present();
         }
-        return;
-    }
-    if (c == '\a') {
-        speaker_beep(500, 250);
         return;
     }
     if (c == '\t') {
@@ -996,22 +970,22 @@ int snprintf(char *str, size_t size, const char *fmt, ...) {
 #define COM1_PORT 0x3F8
 
 void init_serial(void) {
-    io_outb(COM1_PORT + 1, 0x00);
-    io_outb(COM1_PORT + 3, 0x80);
-    io_outb(COM1_PORT + 0, 0x03);
-    io_outb(COM1_PORT + 1, 0x00);
-    io_outb(COM1_PORT + 3, 0x03);
-    io_outb(COM1_PORT + 2, 0xC7);
-    io_outb(COM1_PORT + 4, 0x0B);
+    outb(COM1_PORT + 1, 0x00);
+    outb(COM1_PORT + 3, 0x80);
+    outb(COM1_PORT + 0, 0x03);
+    outb(COM1_PORT + 1, 0x00);
+    outb(COM1_PORT + 3, 0x03);
+    outb(COM1_PORT + 2, 0xC7);
+    outb(COM1_PORT + 4, 0x0B);
 }
 
 int sis_transmit_empty(void) {
-    return io_inb(COM1_PORT + 5) & 0x20;
+    return inb(COM1_PORT + 5) & 0x20;
 }
 
 static void serial_putc(char c) {
     while (!sis_transmit_empty()) {}
-    io_outb(COM1_PORT, (uint8_t)c);
+    outb(COM1_PORT, (uint8_t)c);
 }
 
 static void serial_out(char c) {
@@ -1038,4 +1012,46 @@ void sprintf(const char *fmt, ...) {
     fmt_out_t out = { .emit = serial_emit_cb, .ctx = NULL, .count = 0 };
     format_core(&out, fmt, ap);
     va_end(ap);
+}
+
+size_t input(char *prompt, char *buf, size_t max) {
+    if (!buf || max == 0) {
+        return 0;
+    }
+
+    if (prompt) {
+        printf("%s", prompt);
+    }
+
+    size_t len = 0;
+
+    while (1) {
+        int k = 0;
+        while ((k = xhci.hid->get_key()) <= 0) {
+            sleep_ms(1);
+        }
+
+        char ch = (char)k;
+
+        if (ch == '\r' || ch == '\n') {
+            printf("\n");
+            break;
+        }
+
+        if (ch == '\b' || ch == 0x7f) {
+            if (len > 0) {
+                len--;
+                printf("\b \b");
+            }
+            continue;
+        }
+
+        if (len + 1 < max && ch >= 32 && ch < 127) {
+            buf[len++] = ch;
+            printf("%c", ch);
+        }
+    }
+
+    buf[len] = '\0';
+    return len;
 }

@@ -1,0 +1,121 @@
+#include "dogeio.h"
+#include "root.h"
+#include "stdint.h"
+#include <stdarg.h>
+
+void putchar(char c) {
+    root_text(TEXT_PUTCHAR, c);
+}
+
+static inline void puts(const char *s) {
+    if (!s) {
+        s = "(null)";
+    }
+    while (*s) {
+        putchar(*s++);
+    }
+}
+
+static inline void print_num(long num, int base) {
+    char buf[32];
+    int i = 0;
+
+    if (num == 0) {
+        putchar('0');
+        return;
+    }
+
+    if (num < 0 && base == 10) {
+        putchar('-');
+        num = -num;
+    }
+
+    unsigned long unum = (unsigned long)num;
+    while (unum > 0) {
+        int rem = unum % base;
+        buf[i++] = (rem < 10) ? (rem + '0') : (rem - 10 + 'a');
+        unum /= base;
+    }
+
+    while (i > 0) {
+        putchar(buf[--i]);
+    }
+}
+
+void printf(const char *fmt, ...) {
+    if (!fmt) return;
+
+    va_list args;
+    va_start(args, fmt);
+
+    for (const char *p = fmt; *p != '\0'; p++) {
+        if (*p != '%') {
+            putchar(*p);
+            continue;
+        }
+
+        p++; // Move to the format specifier
+        if (*p == '\0') break;
+
+        switch (*p) {
+            case 'c': {
+                char c = (char)va_arg(args, int);
+                putchar(c);
+                break;
+            }
+            case 's': {
+                const char *s = va_arg(args, const char *);
+                puts(s ? s : "(null)");
+                break;
+            }
+            case 'd': {
+                int d = va_arg(args, int);
+                print_num(d, 10);
+                break;
+            }
+            case 'x': {
+                unsigned int x = va_arg(args, unsigned int);
+                print_num(x, 16);
+                break;
+            }
+            case '%': {
+                putchar('%');
+                break;
+            }
+            default: {
+                putchar('%');
+                putchar(*p);
+                break;
+            }
+        }
+    }
+
+    va_end(args);
+}
+
+void wait(uint64_t ms) {
+    root_util(UTIL_SLEEPMS, ms);
+}
+
+size_t input(char* prompt, char* buffer, size_t max) {
+    return root_text(TEXT_INPUT, prompt, buffer, max);
+}
+
+// file system operations
+int fs_read(char* filename, char* buffer, size_t size) {
+    return (int)root_fs(FS_READ, filename, buffer, size);
+}
+
+int fs_write(char* filename, char* buffer, size_t size) {
+    return (int)root_fs(FS_WRITE, filename, buffer, size);
+}
+
+int fs_create(char* filename) {
+    return (int)root_fs(FS_CREATE, filename);
+}
+
+const fs_vtable fs = {
+    .read = fs_read,
+    .write = fs_write,
+    .create = fs_create,
+};

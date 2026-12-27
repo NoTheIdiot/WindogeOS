@@ -1,53 +1,46 @@
-## About WindogeOS
-not unix
-
-* Doge filled OS that fits in just 4 floppies
-* Free and lightweight operating system
-* Easy to use on the command line
-* Doesn't make your RAM want to commit sudoku
+## WindogeOS
+Not unix. Also lightweight and tiny. Still CLI idk.
 
 ## Minimum requirements
-Most x86_64 CPUs will work. Intel Atoms, early Pentiums (2000-2010), and Core 2 Duos are well tested
-and very compatible.
+ - Practically all 64 bit x86_64 can work
+ - Needs 3MB of RAM.
+ - Needs 6MB of SSD.
+ 
 
-Literally just 8MB of SSD and 6MB of RAM for booting.
-24MB if want to use CC
+That's pretty much it, want to know features?
+I... don't know try out the OS first.
 
 ## Updates
-To see updates, read commits and release descriptions.
+To see updates, read release descriptions or read the code (which is a terrible idea)
+No need for reading the commits because they suck asssss.
 
 ## How to compile and run?
-__*Note*__: these instructions are meant for Debian / Ubuntu.
-Building on Arch Linux and other distros is possible by changing a few packages/package names.
-
 ### Compiling
 If you are on Windows, install WSL with `wsl --install Ubuntu`.
 
-- install `git`, `python`, `clang`, `lld`, `llvm`, `mtools`, `exfatprogs`,
-  and `exfat-fuse`. Install `ovmf` to run a UEFI image in QEMU.
+Install the following (debian/ubuntu/mint):
+```
+sudo apt update
+sudo apt install -y sgdisk nasm exfat-fuse mtools qemu-system clang llvm lld exfatprogs
+```
 
-- clone the github repo via `git clone https://github.com/NoTheIdiot/WindogeOS`
+Arch systems:
+```
+sudo pacman -Syu sgdisk exfat-fuse nasm qemu-system mtools clang llvm lld exfatprogs
+```
 
-- cd into project directory (`cd WindogeOS`)
+Clone the github repo via `git clone https://github.com/NoTheIdiot/WindogeOS`, should take a while or a few seconds depending if you have potato internet or nasa internet, then get into project directory. (`cd WindogeOS`)
 
-- compile source code: `python3 compile.py build`
-  This does not require `sudo`.
+Compile and build the operating system: `python compile.py`
+Then use `python compile.py run` to boot the disk image in a virtual machine.
 
-  Run `python3 compile.py run` to rebuild and boot the disk image in QEMU.
 
 ### Booting on real hardware (very wow)
-__*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test 
-machine or an older spare machine is a better idea.
+__*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test machine or an older spare machine is a better idea. If you want to use this on your main machine, maybe wait till it's actually usable? (same time as 2.3 gd release lol)
 
-WindogeOS can now support SATA, but not USB, even just a USB keyboard 
-driver. Nothing special, do the same flashing.
-
-To flash to a hard drive:
-`sudo dd if=/path/to/WindogeOS/windoge_os.img of=your_drive bs=4M status=progress conv=fsync`
-
+WindogeOS can now support SATA and NVME. No USB MSC yet, so just flash it into a hard drive: `sudo dd if=/path/to/WindogeOS/windoge_os.img of=your_drive bs=4M status=progress conv=fsync`
 
 ## Contributing
-Thanks for contributing :) Every PR helps end the RAM crisis :D
-
-You can do anything but remind me if there are alot of or major 
-changes in your fork, thanks :D
+Thanks for contributing!
+Do anything as long it actually boots and does the thing changed well.
+Don't change anything too major unless it really needs to.
