@@ -4,1801 +4,1565 @@
 #include <dogeio.h>
 #include <string.h>
 
-int mount_drive(exfat_vol* vol, uint64_t lba);
-int read(exfat_vol* vol, char* filename, void *out, size_t max);
-int write(exfat_vol *vol, const char *filename, const void *data, size_t len);
-int create(exfat_vol *vol, const char *filename);
-int delete(exfat_vol *vol, const char *filename);
-int list_dir(exfat_vol *vol, const char *dir_path, file *out_entries, size_t max_entries);
+#define EXFAT_MAX_SECTOR        4096u
+#define EXFAT_MAX_NAME          255u
+#define EXFAT_MAX_PATH          512u
+#define EXFAT_MAX_ENTRIES       19u
+#define EXFAT_ENTRY_SIZE        32u
+#define EXFAT_MAX_NAME_ENTRIES  17u
+#define EXFAT_MAX_SET_ENTRIES   (2u + EXFAT_MAX_NAME_ENTRIES)
 
-// load an upcase table 
-void load_upcase(
-    uint16_t dst[65536],
-    const uint16_t *src,
-    uint32_t n_src
-) {
-    sprintf("[fs-log] load_upcase: n_src=%u\n", n_src);
+#define EXFAT_ATTR_DIRECTORY    0x0010u
+#define EXFAT_STREAM_NO_FAT     0x02u
 
-    for (uint32_t c = 0; c < 65536u; c++) {
-        dst[c] = (uint16_t)c;
+static uint16_t exfat_read_u16_le(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static uint32_t exfat_read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0] |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static uint64_t exfat_read_u64_le(const uint8_t *p) {
+    return (uint64_t)exfat_read_u32_le(p) |
+           ((uint64_t)exfat_read_u32_le(p + 4) << 32);
+}
+
+static void exfat_write_u16_le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void exfat_write_u32_le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void exfat_write_u64_le(uint8_t *p, uint64_t v) {
+    exfat_write_u32_le(p, (uint32_t)v);
+    exfat_write_u32_le(p + 4, (uint32_t)(v >> 32));
+}
+
+static const char *exfat_find_last_slash(const char *s) {
+    const char *last = NULL;
+    for (; *s; s++) {
+        if (*s == '/') last = s;
+    }
+    return last;
+}
+
+static bool exfat_valid_cluster(const exfat_vol *vol, uint32_t cluster) {
+    return vol &&
+           cluster >= 2 &&
+           (uint64_t)cluster < (uint64_t)vol->boot.cluster_count + 2;
+}
+
+static uint64_t exfat_cluster_lba(const exfat_vol *vol, uint32_t cluster) {
+    return vol->starting_lba +
+           vol->boot.heap_offset +
+           ((uint64_t)(cluster - 2) * vol->sectors_per_cluster);
+}
+
+static uint64_t exfat_fat_lba(const exfat_vol *vol, uint32_t sector) {
+    uint32_t active = 0;
+
+    if (vol->boot.fats == 2) {
+        active = vol->boot.flags & 1;
     }
 
-    uint32_t si = 0;
-    uint32_t di = 0;
-    while (si < n_src && di < 65536u) {
-        uint16_t ch = src[si++];
-        if (ch == 0xFFFFu && si < n_src) {
-            uint32_t skip = src[si++];
-            if (di + skip > 65536u) {
-                sprintf("[fs-log] load_upcase: clamp skip=%u at di=%u\n", skip, di);
-                break;
+    return vol->starting_lba +
+           vol->boot.fat_offset +
+           ((uint64_t)active * vol->boot.fat_length) +
+           sector;
+}
+
+static int exfat_read_sector(const exfat_vol *vol, uint64_t lba, void *buffer) {
+    if (!vol || !buffer) return -1;
+
+    return disk.read(vol->drive, lba, buffer);
+}
+
+static int exfat_write_sector(const exfat_vol *vol, uint64_t lba, const void *buffer) {
+    if (!vol || !buffer) return -1;
+
+    return disk.write(vol->drive, lba, (uint8_t *)buffer);
+}
+
+static int exfat_zero_cluster(const exfat_vol *vol, uint32_t cluster) {
+    if (!exfat_valid_cluster(vol, cluster) || !vol->bytes_per_sector ||
+        vol->bytes_per_sector > EXFAT_MAX_SECTOR) {
+        return -1;
+    }
+
+    uint8_t zero[EXFAT_MAX_SECTOR];
+    memset(zero, 0, vol->bytes_per_sector);
+    uint64_t lba = exfat_cluster_lba(vol, cluster);
+
+    for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
+        if (exfat_write_sector(vol, lba + s, zero) != 0) return -2;
+    }
+
+    return 0;
+}
+
+static int exfat_fat_get(const exfat_vol *vol, uint32_t cluster, uint32_t *value) {
+    if (!exfat_valid_cluster(vol, cluster) || !value) return -1;
+
+    uint32_t entries_per_sector = vol->bytes_per_sector / 4;
+    uint32_t sector = cluster / entries_per_sector;
+    uint32_t index = cluster % entries_per_sector;
+
+    if (sector >= vol->boot.fat_length) return -1;
+
+    uint8_t buffer[EXFAT_MAX_SECTOR];
+
+    if (exfat_read_sector(vol, exfat_fat_lba(vol, sector), buffer) != 0) {
+        return -2;
+    }
+
+    uint32_t offset = index * 4;
+    *value = exfat_read_u32_le(buffer + offset);
+
+    return 0;
+}
+
+static int exfat_fat_set(const exfat_vol *vol, uint32_t cluster, uint32_t value) {
+    if (!exfat_valid_cluster(vol, cluster)) return -1;
+
+    uint32_t entries_per_sector = vol->bytes_per_sector / 4;
+    uint32_t sector = cluster / entries_per_sector;
+    uint32_t index = cluster % entries_per_sector;
+
+    if (sector >= vol->boot.fat_length) return -1;
+
+    uint8_t buffer[EXFAT_MAX_SECTOR];
+    uint64_t lba = exfat_fat_lba(vol, sector);
+
+    if (exfat_read_sector(vol, lba, buffer) != 0) {
+        return -2;
+    }
+
+    uint32_t offset = index * 4;
+    exfat_write_u32_le(buffer + offset, value);
+
+    if (exfat_write_sector(vol, lba, buffer) != 0) {
+        return -3;
+    }
+
+    return 0;
+}
+
+static int exfat_next_cluster(const exfat_vol *vol, uint32_t cluster, uint32_t *next) {
+    uint32_t value;
+
+    if (exfat_fat_get(vol, cluster, &value) != 0) {
+        return -1;
+    }
+
+    if (value >= EXFAT_FAT_MEDIA_TYPE) {
+        *next = EXFAT_FAT_END_OF_CHAIN;
+        return 0;
+    }
+
+    if (!exfat_valid_cluster(vol, value)) {
+        return -2;
+    }
+
+    *next = value;
+    return 0;
+}
+
+static int exfat_bitmap_location(const exfat_vol *vol, uint32_t cluster, uint64_t *lba,
+                                 uint32_t *byte_offset, uint8_t *mask) {
+    if (!exfat_valid_cluster(vol, cluster)) return -1;
+    if (!vol->bitmap_first_cluster || !vol->bytes_per_sector || !vol->bytes_per_cluster) return -1;
+
+    uint64_t bit = (uint64_t)cluster - 2;
+    uint64_t byte = bit / 8;
+
+    if (byte >= vol->bitmap_size) return -1;
+
+    uint64_t cluster_index = byte / vol->bytes_per_cluster;
+    uint64_t byte_in_cluster = byte % vol->bytes_per_cluster;
+    uint32_t current = vol->bitmap_first_cluster;
+
+    if (!exfat_valid_cluster(vol, current)) return -1;
+    if (cluster_index >= vol->boot.cluster_count) return -1;
+
+    for (uint64_t i = 0; i < cluster_index; i++) {
+        uint32_t next;
+
+        if (exfat_next_cluster(vol, current, &next) != 0) return -2;
+        if (!exfat_valid_cluster(vol, next)) return -2;
+
+        current = next;
+    }
+
+    *lba = exfat_cluster_lba(vol, current) + byte_in_cluster / vol->bytes_per_sector;
+    *byte_offset = (uint32_t)(byte_in_cluster % vol->bytes_per_sector);
+    *mask = (uint8_t)(1u << (bit % 8));
+
+    return 0;
+}
+
+static int exfat_bitmap_get(const exfat_vol *vol, uint32_t cluster, bool *allocated) {
+    if (!allocated) return -1;
+
+    uint64_t lba;
+    uint32_t offset;
+    uint8_t mask;
+
+    int rc = exfat_bitmap_location(vol, cluster, &lba, &offset, &mask);
+    if (rc != 0) return rc;
+
+    uint8_t buffer[EXFAT_MAX_SECTOR];
+
+    if (exfat_read_sector(vol, lba, buffer) != 0) return -2;
+
+    *allocated = (buffer[offset] & mask) != 0;
+    return 0;
+}
+
+static int exfat_bitmap_set(const exfat_vol *vol, uint32_t cluster, bool allocated) {
+    uint64_t lba;
+    uint32_t offset;
+    uint8_t mask;
+
+    int rc = exfat_bitmap_location(vol, cluster, &lba, &offset, &mask);
+    if (rc != 0) return rc;
+
+    uint8_t buffer[EXFAT_MAX_SECTOR];
+
+    if (exfat_read_sector(vol, lba, buffer) != 0) return -2;
+
+    if (allocated) {
+        buffer[offset] |= mask;
+    } else {
+        buffer[offset] &= (uint8_t)~mask;
+    }
+
+    if (exfat_write_sector(vol, lba, buffer) != 0) return -3;
+
+    return 0;
+}
+
+static int exfat_free_clusters(exfat_vol *vol, uint32_t first_cluster,
+                               uint64_t data_length, bool no_fat_chain) {
+    if (!vol) return -1;
+    if (data_length == 0) return 0;
+    if (!exfat_valid_cluster(vol, first_cluster) || !vol->bytes_per_cluster) return -1;
+
+    uint64_t count = data_length / vol->bytes_per_cluster;
+    if (data_length % vol->bytes_per_cluster) count++;
+
+    if (count > vol->boot.cluster_count) return -1;
+
+    uint32_t current = first_cluster;
+
+    for (uint64_t i = 0; i < count; i++) {
+        if (!exfat_valid_cluster(vol, current)) return -2;
+
+        uint32_t next = EXFAT_FAT_END_OF_CHAIN;
+
+        if (!no_fat_chain && i + 1 < count) {
+            if (exfat_next_cluster(vol, current, &next) != 0) return -3;
+            if (!exfat_valid_cluster(vol, next)) return -3;
+        }
+
+        if (exfat_fat_set(vol, current, EXFAT_FAT_FREE) != 0) return -4;
+        if (exfat_bitmap_set(vol, current, false) != 0) return -5;
+
+        if (no_fat_chain) {
+            if (i + 1 < count) {
+                if ((uint64_t)current + 1 >= (uint64_t)vol->boot.cluster_count + 2) return -2;
+                current++;
             }
-            di += skip;
         } else {
-            dst[di++] = ch;
+            current = next;
         }
     }
 
-    sprintf("[fs-log] load_upcase done: si=%u di=%u dst['a']=0x%04x\n", si, di, dst['a']);
+    return 0;
 }
 
-uint32_t sum32(const void* p, uint32_t n) {
-    uint32_t sum = 0;
-    const uint8_t *dp = (const uint8_t*)p;
-    if (n == 0) return 0;
+static int exfat_alloc_clusters(exfat_vol *vol, uint32_t count,
+                                uint32_t *first_cluster, bool *out_contiguous) {
+    if (!vol || !first_cluster || count == 0 || count > vol->boot.cluster_count) return -1;
 
-    do {
-        sum = ((sum & 1) ? 0x80000000U : 0) + (sum >> 1) + *dp++;
-    } while (--n);
+    *first_cluster = 0;
+    if (out_contiguous) *out_contiguous = false;
 
-    return sum;
-}
+    uint32_t run_start = 0;
+    uint32_t run_length = 0;
 
-uint16_t sum16(const void* p, uint32_t n) {
-    uint16_t sum = 0;
-    const uint8_t *dp = (const uint8_t*)p;
-    if (n == 0) return 0;
+    for (uint64_t c = 2; c < (uint64_t)vol->boot.cluster_count + 2; c++) {
+        bool allocated;
 
-    do {
-        sum = ((sum & 1) ? 0x8000U : 0) + (sum >> 1) + *dp++;
-    } while (--n);
+        if (exfat_bitmap_get(vol, (uint32_t)c, &allocated) != 0) return -2;
 
-    return sum;
-}
+        if (allocated) {
+            run_length = 0;
+            continue;
+        }
 
-exfat_datetime decode_timestamp(uint32_t ts, uint8_t ten_ms) {
-    exfat_datetime dt;
-    uint16_t date = (uint16_t)(ts >> 16);
-    uint16_t time = (uint16_t)(ts & 0xFFFF);
+        if (run_length == 0) run_start = (uint32_t)c;
+        run_length++;
 
-    dt.year   = ((date >> 9) & 0x7F) + 1980;
-    dt.month  = (date >> 5) & 0x0F;
-    dt.day    = date & 0x1F;
-
-    dt.hour   = (time >> 11) & 0x1F;
-    dt.minute = (time >> 5) & 0x3F;
-    dt.second = ((time & 0x1F) * 2) + (ten_ms / 100); // ten_ms is 0..199 (0..1.99s)
-    return dt;
-}
-
-uint32_t exfat_encode_timestamp(exfat_datetime dt, uint8_t *out_ten_ms) {
-    uint16_t date = (uint16_t)((((uint16_t)(dt.year - 1980) & 0x7F) << 9) |
-                               (((uint16_t)dt.month & 0x0F) << 5) |
-                               ((uint16_t)dt.day & 0x1F));
-    uint16_t time = (uint16_t)((((uint16_t)dt.hour & 0x1F) << 11) |
-                               (((uint16_t)dt.minute & 0x3F) << 5) |
-                               (((uint16_t)dt.second / 2) & 0x1F));
-
-    if (out_ten_ms) {
-        *out_ten_ms = (uint8_t)((dt.second % 2) * 100); 
+        if (run_length == count) break;
     }
-    return ((uint32_t)date << 16) | time;
-}
 
-int16_t decode_tz(uint8_t tz_byte) {
-    if ((tz_byte & 0x80) == 0) {
-        return 0; // Bit 7 is 0 -> timezone not recorded (local time)
-    }
-    int8_t quarters = (int8_t)(tz_byte << 1) >> 1;
-    return (int16_t)quarters * 15;
-}
+    if (run_length == count) {
+        uint32_t marked = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (exfat_bitmap_set(vol, run_start + i, true) != 0) {
+                for (uint32_t j = 0; j < marked; j++) {
+                    exfat_bitmap_set(vol, run_start + j, false);
+                }
+                return -4;
+            }
+            marked++;
+        }
 
-uint8_t encode_tz(int16_t offset_minutes) {
-    int8_t quarters = (int8_t)(offset_minutes / 15);
-    return (uint8_t)((quarters & 0x7F) | 0x80);
-}
-
-// commit thievery to the chars in the filename entry and convert
-// the stupid UTF-16LE into UTF-8 strings
-void utf16_to_utf8(const filename_entry *entries, uint8_t len, char* out, size_t max) {
-    size_t i = 0;
-    uint8_t read_chars = 0, entry_idx = 0;
-
-    while (read_chars < len && i + 4 < max) {
-        for (uint8_t j = 0; ((j < 15) && (read_chars < len)); j++) {
-            uint16_t ch = entries[entry_idx].filename[j];
-            read_chars++;
-
-            if (ch < 0x80) {
-                out[i++] = (char)ch;
-            } else if (ch < 0x800) {
-                out[i++] = (char)(0xC0 | (ch >> 6));
-                out[i++] = (char)(0x80 | (ch & 0x3F));
-            } else {
-                out[i++] = (char)(0xE0 | (ch >> 12));
-                out[i++] = (char)(0x80 | ((ch >> 6) & 0x3F));
-                out[i++] = (char)(0x80 | (ch & 0x3F));
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t next = (i + 1 < count) ? (run_start + i + 1) : EXFAT_FAT_END_OF_CHAIN;
+            if (exfat_fat_set(vol, run_start + i, next) != 0) {
+                for (uint32_t j = 0; j < count; j++) {
+                    exfat_fat_set(vol, run_start + j, EXFAT_FAT_FREE);
+                    exfat_bitmap_set(vol, run_start + j, false);
+                }
+                return -5;
             }
         }
-        entry_idx++;
+
+        *first_cluster = run_start;
+        if (out_contiguous) *out_contiguous = true;
+        return 0;
     }
-    out[i] = '\0';
+
+    uint32_t head = 0;
+    uint32_t prev = 0;
+    uint32_t found = 0;
+
+    for (uint64_t c = 2; c < (uint64_t)vol->boot.cluster_count + 2 && found < count; c++) {
+        bool allocated;
+        if (exfat_bitmap_get(vol, (uint32_t)c, &allocated) != 0) {
+            if (head >= 2) {
+                exfat_free_clusters(vol, head, (uint64_t)found * vol->bytes_per_cluster, false);
+            }
+            return -2;
+        }
+        if (allocated) continue;
+
+        uint32_t cur = (uint32_t)c;
+        if (exfat_bitmap_set(vol, cur, true) != 0) {
+            if (head >= 2) {
+                exfat_free_clusters(vol, head, (uint64_t)found * vol->bytes_per_cluster, false);
+            }
+            return -4;
+        }
+
+        if (found == 0) {
+            head = cur;
+        } else {
+            if (exfat_fat_set(vol, prev, cur) != 0) {
+                exfat_bitmap_set(vol, cur, false);
+                exfat_free_clusters(vol, head, (uint64_t)found * vol->bytes_per_cluster, false);
+                return -5;
+            }
+        }
+
+        prev = cur;
+        found++;
+    }
+
+    if (found != count) {
+        if (head >= 2) {
+            exfat_free_clusters(vol, head, (uint64_t)found * vol->bytes_per_cluster, false);
+        }
+        return -3;
+    }
+
+    if (exfat_fat_set(vol, prev, EXFAT_FAT_END_OF_CHAIN) != 0) {
+        exfat_free_clusters(vol, head, (uint64_t)found * vol->bytes_per_cluster, false);
+        return -5;
+    }
+
+    *first_cluster = head;
+    if (out_contiguous) *out_contiguous = false;
+    return 0;
 }
 
-// Compute 16-bit exFAT Name Hash from an ALREADY UP-CASED UTF-16LE filename
-uint16_t calc_name_hash(const uint16_t *upcased_name, uint8_t name_len) {
+static int exfat_chain_cluster(const exfat_vol *vol, uint32_t first,
+                               uint64_t data_length, bool no_fat_chain,
+                               uint64_t index, uint32_t *out) {
+    if (!vol || !out || !vol->bytes_per_cluster) return -1;
+    if (!exfat_valid_cluster(vol, first)) return -1;
+
+    uint64_t count = data_length / vol->bytes_per_cluster;
+    if (data_length % vol->bytes_per_cluster) count++;
+
+    if (index >= count || count > vol->boot.cluster_count) return -1;
+
+    if (no_fat_chain) {
+        uint64_t cluster = (uint64_t)first + index;
+
+        if (cluster >= (uint64_t)vol->boot.cluster_count + 2) return -2;
+
+        *out = (uint32_t)cluster;
+        return 0;
+    }
+
+    uint32_t current = first;
+
+    for (uint64_t i = 0; i < index; i++) {
+        uint32_t next;
+
+        if (exfat_next_cluster(vol, current, &next) != 0) return -2;
+        if (!exfat_valid_cluster(vol, next)) return -2;
+
+        current = next;
+    }
+
+    *out = current;
+    return 0;
+}
+
+static int exfat_chain_read(const exfat_vol *vol, uint32_t first,
+                            uint64_t data_length, bool no_fat_chain,
+                            uint64_t offset, void *buffer, size_t count) {
+    if (!vol || (!buffer && count)) return -1;
+    if (count == 0) return 0;
+    if (offset >= data_length) return 0;
+    if (!vol->bytes_per_sector || vol->bytes_per_sector > EXFAT_MAX_SECTOR) return -1;
+
+    uint64_t available = data_length - offset;
+    if ((uint64_t)count > available) count = (size_t)available;
+
+    uint8_t sector[EXFAT_MAX_SECTOR];
+    uint8_t *dst = (uint8_t *)buffer;
+    size_t transferred = 0;
+
+    while (transferred < count) {
+        uint64_t cluster_index = offset / vol->bytes_per_cluster;
+        uint32_t cluster;
+
+        if (exfat_chain_cluster(vol, first, data_length, no_fat_chain,
+                                cluster_index, &cluster) != 0) {
+            return -2;
+        }
+
+        uint64_t within_cluster = offset % vol->bytes_per_cluster;
+        uint32_t sector_index = (uint32_t)(within_cluster / vol->bytes_per_sector);
+        uint32_t sector_offset = (uint32_t)(within_cluster % vol->bytes_per_sector);
+
+        uint64_t lba = exfat_cluster_lba(vol, cluster) + sector_index;
+
+        if (exfat_read_sector(vol, lba, sector) != 0) return -3;
+
+        size_t chunk = vol->bytes_per_sector - sector_offset;
+        if (chunk > count - transferred) chunk = count - transferred;
+
+        memcpy(dst + transferred, sector + sector_offset, chunk);
+
+        transferred += chunk;
+        offset += chunk;
+    }
+
+    return (int)transferred;
+}
+
+static int exfat_chain_write(const exfat_vol *vol, uint32_t first,
+                             uint64_t data_length, bool no_fat_chain,
+                             uint64_t offset, const void *buffer, size_t count) {
+    if (!vol || (!buffer && count)) return -1;
+    if (count == 0) return 0;
+    if (offset > data_length) return -1;
+    if ((uint64_t)count > data_length - offset) return -1;
+    if (!vol->bytes_per_sector || vol->bytes_per_sector > EXFAT_MAX_SECTOR) return -1;
+
+    uint8_t sector[EXFAT_MAX_SECTOR];
+    const uint8_t *src = (const uint8_t *)buffer;
+    size_t transferred = 0;
+
+    while (transferred < count) {
+        uint64_t cluster_index = offset / vol->bytes_per_cluster;
+        uint32_t cluster;
+
+        if (exfat_chain_cluster(vol, first, data_length, no_fat_chain,
+                                cluster_index, &cluster) != 0) {
+            return -2;
+        }
+
+        uint64_t within_cluster = offset % vol->bytes_per_cluster;
+        uint32_t sector_index = (uint32_t)(within_cluster / vol->bytes_per_sector);
+        uint32_t sector_offset = (uint32_t)(within_cluster % vol->bytes_per_sector);
+
+        uint64_t lba = exfat_cluster_lba(vol, cluster) + sector_index;
+
+        size_t chunk = vol->bytes_per_sector - sector_offset;
+        if (chunk > count - transferred) chunk = count - transferred;
+
+        if (sector_offset != 0 || chunk != vol->bytes_per_sector) {
+            if (exfat_read_sector(vol, lba, sector) != 0) return -3;
+        }
+
+        memcpy(sector + sector_offset, src + transferred, chunk);
+
+        if (exfat_write_sector(vol, lba, sector) != 0) return -4;
+
+        transferred += chunk;
+        offset += chunk;
+    }
+
+    return (int)transferred;
+}
+
+typedef struct {
+    uint32_t first_cluster;
+    uint64_t data_length;
+    uint64_t valid_data_length;
+    uint16_t attr;
+    bool     is_dir;
+    bool     no_fat_chain;
+    uint32_t dir_first_cluster;
+    uint64_t dir_data_length;
+    bool     dir_no_fat_chain;
+    uint32_t entry_offset;
+    uint32_t entry_count;
+} exfat_node_t;
+
+typedef struct {
+    file   *entries;
+    size_t  max_entries;
+    size_t  count;
+    int     status;
+} exfat_list_ctx_t;
+
+typedef int (*exfat_readdir_cb)(const file *ent, void *ctx);
+
+static uint32_t  g_exfat_root_cluster;
+static uint64_t  g_exfat_root_len;
+static bool      g_exfat_root_no_fat;
+static char      g_exfat_cwd[EXFAT_MAX_PATH] = "/";
+
+static void exfat_resolve_path(const exfat_vol *vol, const char *path,
+                               char *out, size_t out_sz) {
+    (void)vol;
+    if (!path || path[0] == '\0') {
+        size_t len = strlen(g_exfat_cwd);
+        if (len >= out_sz) len = out_sz - 1;
+        memcpy(out, g_exfat_cwd, len);
+        out[len] = '\0';
+        return;
+    }
+
+    char combined[EXFAT_MAX_PATH * 2];
+    size_t cpos = 0;
+
+    if (path[0] == '/') {
+        size_t plen = strlen(path);
+        if (plen >= sizeof(combined)) plen = sizeof(combined) - 1;
+        memcpy(combined, path, plen);
+        combined[plen] = '\0';
+    } else {
+        size_t dlen = strlen(g_exfat_cwd);
+        size_t plen = strlen(path);
+        if (dlen >= sizeof(combined)) dlen = sizeof(combined) - 1;
+        memcpy(combined, g_exfat_cwd, dlen);
+        cpos = dlen;
+        if (cpos == 0 || combined[cpos - 1] != '/') {
+            if (cpos + 1 < sizeof(combined)) combined[cpos++] = '/';
+        }
+        if (cpos + plen >= sizeof(combined)) plen = sizeof(combined) - 1 - cpos;
+        memcpy(combined + cpos, path, plen);
+        cpos += plen;
+        combined[cpos] = '\0';
+    }
+
+    char *tokens[128];
+    size_t depth = 0;
+
+    char *p = combined;
+    while (*p != '\0') {
+        while (*p == '/') p++;
+        if (*p == '\0') break;
+        char *start = p;
+        while (*p != '\0' && *p != '/') p++;
+        if (*p != '\0') {
+            *p = '\0';
+            p++;
+        }
+
+        if (strcmp(start, ".") == 0) {
+            continue;
+        } else if (strcmp(start, "..") == 0) {
+            if (depth > 0) depth--;
+        } else if (depth < 128) {
+            tokens[depth++] = start;
+        }
+    }
+
+    if (depth == 0) {
+        out[0] = '/';
+        out[1] = '\0';
+        return;
+    }
+
+    size_t pos = 0;
+    for (size_t i = 0; i < depth && pos + 1 < out_sz; i++) {
+        out[pos++] = '/';
+        size_t tlen = strlen(tokens[i]);
+        if (pos + tlen >= out_sz) tlen = out_sz - 1 - pos;
+        memcpy(out + pos, tokens[i], tlen);
+        pos += tlen;
+    }
+    out[pos] = '\0';
+}
+
+static uint16_t exfat_fold_char(const exfat_vol *vol, uint16_t ch) {
+    if (vol && vol->upcase_table[ch] != 0) {
+        return vol->upcase_table[ch];
+    }
+    if (ch >= 'a' && ch <= 'z') {
+        return (uint16_t)(ch - ('a' - 'A'));
+    }
+    return ch;
+}
+
+static uint16_t exfat_checksum_entries(const dir_slot *slots, uint32_t count) {
+    const uint8_t *entries = (const uint8_t *)slots;
+    uint32_t total_bytes = count * EXFAT_ENTRY_SIZE;
+    uint16_t sum = 0;
+
+    for (uint32_t i = 0; i < total_bytes; i++) {
+        if (i == 2 || i == 3) continue;
+        sum = (uint16_t)(((sum & 1u) ? 0x8000u : 0u) + (sum >> 1u) + entries[i]);
+    }
+
+    return sum;
+}
+
+static uint16_t exfat_name_hash(const exfat_vol *vol, const uint16_t *name_u16, uint8_t name_len) {
     uint16_t hash = 0;
 
     for (uint8_t i = 0; i < name_len; i++) {
-        uint16_t ch = upcased_name[i];
-        uint8_t low  = (uint8_t)(ch & 0xFF);
-        uint8_t high = (uint8_t)(ch >> 8);
-
-        hash = ((hash << 15) | (hash >> 1)) + low;
-        hash = ((hash << 15) | (hash >> 1)) + high;
+        uint16_t ch = exfat_fold_char(vol, name_u16[i]);
+        hash = (uint16_t)(((hash & 1u) ? 0x8000u : 0u) + (hash >> 1u) + (uint8_t)(ch & 0xFFu));
+        hash = (uint16_t)(((hash & 1u) ? 0x8000u : 0u) + (hash >> 1u) + (uint8_t)(ch >> 8u));
     }
 
     return hash;
 }
 
+static bool exfat_ascii_eq_ci(const exfat_vol *vol, const uint16_t *u16,
+                              uint8_t len, const char *name) {
+    size_t nlen = strlen(name);
+    if (nlen != len || nlen > EXFAT_MAX_NAME) return false;
 
-static inline uint64_t cluster_to_lba(const exfat_vol *vol, uint32_t cluster) {
-    return vol->starting_lba + vol->boot.heap_offset +
-           ((uint64_t)(cluster - 2) * vol->sectors_per_cluster);
+    for (size_t i = 0; i < nlen; i++) {
+        uint16_t c1 = exfat_fold_char(vol, u16[i]);
+        uint16_t c2 = exfat_fold_char(vol, (uint8_t)name[i]);
+        if (c1 != c2) return false;
+    }
+
+    return true;
 }
 
-static uint32_t next_fat_cluster(const exfat_vol *vol, uint32_t cluster) {
-    uint32_t entries_per_sector = vol->bytes_per_sector / sizeof(uint32_t);
-    uint64_t fat_lba = vol->starting_lba + vol->boot.fat_offset + (cluster / entries_per_sector);
-    uint32_t offset  = cluster % entries_per_sector;
-
-    uint8_t sec_buf[4096];
-    if (vol->bytes_per_sector > sizeof(sec_buf)) return 0xFFFFFFFFU;
-    if (disk.read(vol->drive, fat_lba, sec_buf) != 0) {
-        sprintf("[fs-log] next_fat_cluster: disk.read failed at lba=%llu\n", (unsigned long long)fat_lba);
-        return 0xFFFFFFFFU;
+static void exfat_u16_to_ascii(const uint16_t *u16, uint8_t len, char *out) {
+    uint8_t n = (len > EXFAT_MAX_NAME) ? (uint8_t)EXFAT_MAX_NAME : len;
+    for (uint8_t i = 0; i < n; i++) {
+        out[i] = (u16[i] < 0x80u) ? (char)u16[i] : '?';
     }
-
-    uint32_t next_c = ((uint32_t *)sec_buf)[offset];
-    sprintf("[fs-log] next_fat_cluster: cur=%u fat_lba=%llu idx=%u -> 0x%08x\n",
-            cluster, (unsigned long long)fat_lba, offset, next_c);
-    return next_c;
+    out[n] = '\0';
 }
 
-static bool read_system_file(const exfat_vol *vol, uint32_t first_cluster,
-                             uint64_t byte_len, void *out_buf) {
-    uint8_t *dst = (uint8_t *)out_buf;
-    uint64_t remaining = byte_len;
-    uint32_t curr = first_cluster;
-    uint8_t sec_buf[4096];
-
-    sprintf("[fs-log] read_system_file: first_cl=%u len=%llu\n",
-            first_cluster, (unsigned long long)byte_len);
-
-    if (vol->bytes_per_sector > sizeof(sec_buf)) return false;
-
-    while (remaining > 0 && curr >= 2 && curr < 0xFFFFFFF8U && curr <= vol->boot.cluster_count + 1) {
-        uint64_t base_lba = cluster_to_lba(vol, curr);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster && remaining > 0; s++) {
-            if (disk.read(vol->drive, base_lba + s, sec_buf) != 0) {
-                sprintf("[fs-log] read_system_file: read failed at lba=%llu\n", (unsigned long long)(base_lba + s));
-                return false;
-            }
-
-            size_t to_copy = (remaining < vol->bytes_per_sector)
-                             ? (size_t)remaining : vol->bytes_per_sector;
-            memcpy(dst, sec_buf, to_copy);
-
-            dst += to_copy;
-            remaining -= to_copy;
-        }
-        curr = next_fat_cluster(vol, curr);
-    }
-    sprintf("[fs-log] read_system_file done: remaining=%llu end_cl=0x%08x\n",
-            (unsigned long long)remaining, curr);
-    return (remaining == 0);
-}
-
-int drive_valid(exfat_vol* vol, uint8_t drive, uint64_t lba) {
-    vol->drive = drive;
-    vol->starting_lba = lba;
-
-    sprintf("[fs-log] drive_valid: drive=%u vbr_lba=%llu\n", drive, (unsigned long long)lba);
-
-    if (disk.read(vol->drive, lba, (uint8_t *)&vol->boot) != 0) {
-        sprintf("\033[91m[fs] sata broke, maybe try rebooting or fix the kernel?\033[0m\n");
-        return -1;
-    }
-
-    sprintf("[fs-log] vbr name='%.8s' sig=0x%04x bps_sh=%u spc_sh=%u flags=0x%02x fat_off=%u heap_off=%u cl_cnt=%u root_cl=%u\n",
-            vol->boot.name,
-            vol->boot.boot_sig,
-            vol->boot.bytes_per_sector,
-            vol->boot.sectors_per_cluster,
-            vol->boot.flags,
-            vol->boot.fat_offset,
-            vol->boot.heap_offset,
-            vol->boot.cluster_count,
-            vol->boot.first_cluster);
-
-    if (memcmp(vol->boot.name, "EXFAT   ", 8) != 0) {
-        sprintf("\033[91m[fs] this is not a vvalid exfat drive\033[0m\n");
-        return -2;
-    }
-    
-    if (vol->boot.boot_sig != 0xAA55) {
-        sprintf("\033[91m[fs] This is not a valid boot magic\033[0m\n");
-        return -3;
-    }
-
-    if (vol->boot.bytes_per_sector >= 32 || vol->boot.sectors_per_cluster >= 32) {
-        sprintf("\033[91m[fs] This is not a standard drive\033[0m\n");
-        return -4;
-    }
-
-    vol->bytes_per_sector    = 1U << vol->boot.bytes_per_sector;
-    vol->sectors_per_cluster = 1U << vol->boot.sectors_per_cluster;
-    vol->bytes_per_cluster   = vol->bytes_per_sector * vol->sectors_per_cluster;
-
-    sprintf("[fs-log] sizes: bps=%u spc=%u bpc=%u sizeof(dir_slot)=%u sizeof(bitmap_entry)=%u sizeof(upcase_entry)=%u\n",
-            vol->bytes_per_sector,
-            vol->sectors_per_cluster,
-            vol->bytes_per_cluster,
-            (unsigned)sizeof(dir_slot),
-            (unsigned)sizeof(bitmap_entry),
-            (unsigned)sizeof(upcase_entry));
-    sprintf("\033[96m[fs] drive is valid, starting mount\033[0m\n");
-    return 0;
-}
-
-int mount_drive(exfat_vol *vol, uint64_t lba) {
-    memset(vol, 0, sizeof(exfat_vol));
-
-    sprintf("[fs-log] mount_drive: start lba=%llu\n", (unsigned long long)lba);
-
-    int valid_rc = drive_valid(vol, 0, lba);
-    if (valid_rc != 0) {
-        sprintf("[fs-log] mount_drive: drive_valid failed rc=%d\n", valid_rc);
-        return valid_rc;
-    }
-
-    if (vol->bytes_per_sector < 512u || vol->bytes_per_sector > 4096u) {
-        sprintf("\033[91m[fs] This is not a standard drive\033[0m\n");
-        return -4;
-    }
-
-    uint8_t sector_buf[4096];
-    uint32_t curr = vol->boot.first_cluster;
-    uint32_t upcase_first_cluster = 0;
-    uint64_t upcase_size = 0;
-    uint64_t active_fat = vol->boot.flags & 0x01u;
-    bool done = false;
-    uint8_t secondary = 0;
-
-    sprintf("[fs-log] root scan start: curr=%u active_fat=%llu cl_cnt=%u\n",
-            curr, (unsigned long long)active_fat, vol->boot.cluster_count);
-
-    while (!done && curr >= 2u && curr < 0xFFFFFFF8u && curr <= vol->boot.cluster_count + 1u) {
-        uint64_t base_lba = cluster_to_lba(vol, curr);
-        sprintf("[fs-log] root cluster=%u -> base_lba=%llu\n", curr, (unsigned long long)base_lba);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster && !done; s++) {
-            uint64_t cur_lba = base_lba + s;
-            if (disk.read(vol->drive, cur_lba, sector_buf) != 0) {
-                sprintf("\033[91m[fs] sata died while reading root dir\033[0m\n");
-                return -5;
-            }
-
-            dir_slot *slots = (dir_slot *)sector_buf;
-            size_t slots_per_sec = vol->bytes_per_sector / 32u;
-
-            for (size_t i = 0; i < slots_per_sec; i++) {
-                uint8_t type = slots[i].entry_type;
-                if (type != 0x00u) {
-                    const uint8_t *raw = (const uint8_t *)&slots[i];
-                    sprintf("[fs-log] slot s=%u i=%u type=0x%02x sec_rem=%u b1=0x%02x raw20..27=%02x%02x%02x%02x%02x%02x%02x%02x\n",
-                            s, (unsigned)i, type, secondary, raw[1],
-                            raw[20], raw[21], raw[22], raw[23],
-                            raw[24], raw[25], raw[26], raw[27]);
-                }
-
-                if (secondary > 0) {
-                    secondary--;
-                    continue;
-                }
-
-                if (type == 0x00u) {
-                    sprintf("[fs-log] end of directory at s=%u i=%u\n", s, (unsigned)i);
-                    done = true;
-                    break;
-                }
-                if ((type & 0x80u) == 0) {
-                    continue;
-                }
-
-                if (type == 0x81u) {
-                    bitmap_entry *bmp = (bitmap_entry *)&slots[i];
-                    sprintf("[fs-log] 0x81 bmp: flags=0x%02x first_cl=%u len=%llu\n",
-                            bmp->flags, bmp->first_cluster, (unsigned long long)bmp->data_length);
-                    if (vol->bitmap_first_cluster == 0 || (bmp->flags & 0x01u) == active_fat) {
-                        vol->bitmap_first_cluster = bmp->first_cluster;
-                        vol->bitmap_size = bmp->data_length;
-                    }
-                } else if (type == 0x82u) {
-                    upcase_entry *up = (upcase_entry *)&slots[i];
-                    upcase_first_cluster = up->first_cluster;
-                    upcase_size = up->data_length;
-                    sprintf("[fs-log] 0x82 upcase: first_cl=%u len=%llu\n",
-                            upcase_first_cluster, (unsigned long long)upcase_size);
-                } else if (type == 0x85u) {
-                    file_entry *f = (file_entry *)&slots[i];
-                    secondary = f->secondary_count;
-                    sprintf("[fs-log] 0x85 file: sec_count=%u attr=0x%04x\n",
-                            f->secondary_count, f->attribute);
-                }
-            }
-        }
-
-        curr = next_fat_cluster(vol, curr);
-    }
-
-    if (vol->bitmap_first_cluster == 0 || upcase_first_cluster == 0) {
-        sprintf("\033[93m[fs-dbg] first_cl=%u heap_off=%u spc=%u root_lba=%llu bmp_cl=%u up_cl=%u\033[0m\n",
-                vol->boot.first_cluster,
-                vol->boot.heap_offset,
-                vol->sectors_per_cluster,
-                (unsigned long long)cluster_to_lba(vol, vol->boot.first_cluster),
-                vol->bitmap_first_cluster,
-                upcase_first_cluster);
-        sprintf("\033[91m[fs] missing bitmap or upcase table, drive is cooked\033[0m\n");
-        return -6;
-    }
-
-    static uint16_t raw_upcase[4096];
-    if (upcase_size > sizeof(raw_upcase)) {
-        sprintf("\033[91m[fs] upcase table too chonky for buffer\033[0m\n");
-        return -7;
-    }
-
-    if (!read_system_file(vol, upcase_first_cluster, upcase_size, raw_upcase)) {
-        sprintf("\033[91m[fs] failed to read upcase table from disk\033[0m\n");
-        return -8;
-    }
-
-    load_upcase(vol->upcase_table, raw_upcase, (uint32_t)(upcase_size / sizeof(uint16_t)));
-
-    sprintf("\033[96m[fs] exfat drive mounted successfully (bmp_cl=%u bmp_sz=%llu up_cl=%u up_sz=%llu)\033[0m\n",
-            vol->bitmap_first_cluster,
-            (unsigned long long)vol->bitmap_size,
-            upcase_first_cluster,
-            (unsigned long long)upcase_size);
-    return 0;
-}
-
-static bool set_bitmap_bit(const exfat_vol *vol, uint32_t cluster, bool used) {
-    uint32_t bit_idx    = cluster - 2;
-    uint64_t byte_off   = bit_idx / 8;
-    uint8_t  bit_in_b   = bit_idx % 8;
-    uint64_t sec_idx    = byte_off / vol->bytes_per_sector;
-    uint32_t byte_in_s  = (uint32_t)(byte_off % vol->bytes_per_sector);
-
-    uint32_t clusters_to_hop = (uint32_t)(sec_idx / vol->sectors_per_cluster);
-    uint32_t sec_in_cluster  = (uint32_t)(sec_idx % vol->sectors_per_cluster);
-    uint32_t curr = vol->bitmap_first_cluster;
-
-    for (uint32_t c = 0; c < clusters_to_hop; c++) {
-        curr = next_fat_cluster(vol, curr);
-        if (curr < 2 || curr > vol->boot.cluster_count + 1) return false;
-    }
-
-    uint64_t target_lba = cluster_to_lba(vol, curr) + sec_in_cluster;
-    static uint8_t bmp_sec[4096];
-
-    if (disk.read(vol->drive, target_lba, bmp_sec) != 0) return false;
-
-    if (used) bmp_sec[byte_in_s] |=  (1u << bit_in_b);
-    else      bmp_sec[byte_in_s] &= ~(1u << bit_in_b);
-
-    sprintf("[fs-log] set_bitmap_bit: cluster=%u used=%d lba=%llu\n",
-            cluster, used ? 1 : 0, (unsigned long long)target_lba);
-    return disk.write(vol->drive, target_lba, bmp_sec) == 0;
-}
-
-static void free_cluster_run(const exfat_vol *vol, uint32_t start_cluster, uint32_t count) {
-    sprintf("[fs-log] free_cluster_run: start=%u count=%u\n", start_cluster, count);
-    for (uint32_t k = 0; k < count; k++) {
-        set_bitmap_bit(vol, start_cluster + k, false);
-    }
-}
-
-static uint32_t alloc_contiguous_clusters(const exfat_vol *vol, uint32_t count) {
-    if (count == 0) return 0;
-
-    uint32_t run_start = 0;
-    uint32_t run_len   = 0;
-    uint32_t total_clusters = vol->boot.cluster_count;
-    uint32_t curr_bmp_cluster = vol->bitmap_first_cluster;
-    uint32_t cluster_num = 2;
-    static uint8_t bmp_sec[4096];
-
-    sprintf("[fs-log] alloc_contiguous_clusters: count=%u bmp_cl=%u\n",
-            count, curr_bmp_cluster);
-
-    while (cluster_num < total_clusters + 2 && curr_bmp_cluster >= 2 && curr_bmp_cluster <= total_clusters + 1) {
-        uint64_t base_lba = cluster_to_lba(vol, curr_bmp_cluster);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster && cluster_num < total_clusters + 2; s++) {
-            if (disk.read(vol->drive, base_lba + s, bmp_sec) != 0) return 0;
-
-            for (uint32_t b = 0; b < vol->bytes_per_sector && cluster_num < total_clusters + 2; b++) {
-                uint8_t byte = bmp_sec[b];
-                for (uint8_t bit = 0; bit < 8 && cluster_num < total_clusters + 2; bit++, cluster_num++) {
-                    if (((byte >> bit) & 1u) == 0) {
-                        if (run_len == 0) run_start = cluster_num;
-                        run_len++;
-                        if (run_len == count) {
-                            for (uint32_t k = 0; k < count; k++) {
-                                if (!set_bitmap_bit(vol, run_start + k, true)) {
-                                    free_cluster_run(vol, run_start, k);
-                                    return 0;
-                                }
-                            }
-                            sprintf("[fs-log] alloc_contiguous_clusters: allocated start=%u len=%u\n",
-                                    run_start, count);
-                            return run_start;
-                        }
-                    } else {
-                        run_len = 0;
-                    }
-                }
-            }
-        }
-        curr_bmp_cluster = next_fat_cluster(vol, curr_bmp_cluster);
-    }
-    sprintf("[fs-log] alloc_contiguous_clusters: failed to find %u free clusters\n", count);
-    return 0;
-}
-
-static void dir_cursor_init(dir_cursor *cur, const exfat_vol *vol, uint32_t first_cluster, bool no_fat_chain) {
+static void exfat_cursor_init(dir_cursor *cur, const exfat_vol *vol,
+                              uint32_t first_cluster, uint64_t data_length,
+                              bool no_fat_chain) {
+    memset(cur, 0, sizeof(*cur));
     cur->vol = vol;
     cur->curr_cluster = first_cluster;
     cur->curr_sector = 0;
     cur->slot_in_sector = 0;
     cur->no_fat_chain = no_fat_chain;
     cur->sector_loaded = false;
+    (void)data_length;
 }
 
-static const dir_slot *dir_cursor_next(dir_cursor *cur) {
-    const exfat_vol *vol = cur->vol;
-    size_t slots_per_sec = vol->bytes_per_sector / 32;
-
-    if (cur->slot_in_sector >= slots_per_sec) {
-        cur->slot_in_sector = 0;
-        cur->curr_sector++;
-        cur->sector_loaded = false;
-    }
-
-    if (cur->curr_sector >= vol->sectors_per_cluster) {
-        cur->curr_sector = 0;
-        cur->curr_cluster = cur->no_fat_chain
-            ? (cur->curr_cluster + 1)
-            : next_fat_cluster(vol, cur->curr_cluster);
-        cur->sector_loaded = false;
-    }
-
-    if (cur->curr_cluster < 2 || cur->curr_cluster > vol->boot.cluster_count + 1) {
-        return NULL;
-    }
-
-    if (!cur->sector_loaded) {
-        uint64_t lba = cluster_to_lba(vol, cur->curr_cluster) + cur->curr_sector;
-        if (disk.read(vol->drive, lba, cur->sec_buf) != 0) {
-            return NULL;
-        }
-        cur->sector_loaded = true;
-    }
-
-    return &((const dir_slot *)cur->sec_buf)[cur->slot_in_sector++];
-}
-
-static uint8_t prepare_target_name(const exfat_vol *vol, const char *filename, uint16_t out_utf16[255]) {
-    uint8_t len = 0;
-    while (filename[len] != '\0' && len < 255) {
-        out_utf16[len] = vol->upcase_table[(uint8_t)filename[len]];
-        len++;
-    }
-    return len;
-}
-
-
-// read a file
-int read(exfat_vol* vol, char* filename, void *out, size_t max) {
-    int output = 0;
-
-    uint16_t utf16_filename[255];
-
-    uint8_t target_length = prepare_target_name(vol, filename, utf16_filename);
-    uint16_t target_hash = calc_name_hash(utf16_filename, target_length);
-    sprintf("[fs-log] read: name='%s' len=%u hash=0x%04x max=%u\n",
-            filename ? filename : "(null)", target_length, target_hash, (unsigned)max);
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, vol->boot.first_cluster, false);
-
-    uint32_t file_first_cluster = 0;
-    uint64_t file_size = 0;
-    bool no_fat_chain = false;
-    bool found = false;
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;
-        if ((slot->entry_type & 0x80) == 0) continue;
-        if (slot->entry_type != 0x85) continue;
-
-        file_entry f = *(const file_entry *)slot;
-
-        if ((f.attribute & 0x10) != 0 || f.secondary_count < 2) {
-            for (uint8_t s = 0; s < f.secondary_count; s++) dir_cursor_next(&cur);
-            continue;
-        }
-
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint8_t remaining_secondaries = f.secondary_count - 1;
-
-        if (ext.name_len == target_length && ext.name_hash == target_hash) {
-            uint8_t matched_chars = 0;
-            bool name_ok = true;
-
-            while (remaining_secondaries > 0) {
-                const dir_slot *name_slot = dir_cursor_next(&cur);
-                remaining_secondaries--;
-                if (!name_slot || name_slot->entry_type != 0xC1) {
-                    name_ok = false;
-                    break;
-                }
-
-                const filename_entry *fn = (const filename_entry *)name_slot;
-                for (uint8_t j = 0; j < 15 && matched_chars < target_length; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != utf16_filename[matched_chars]) {
-                        name_ok = false;
-                    }
-                    matched_chars++;
-                }
-            }
-
-            if (name_ok && matched_chars == target_length) {
-                file_first_cluster = ext.first_cluster;
-                file_size          = ext.data_length;
-                no_fat_chain       = (ext.secondary_flags & 0x02) != 0;
-                found              = true;
-                break;
-            }
-        } else {
-            while (remaining_secondaries-- > 0) {
-                dir_cursor_next(&cur);
-            }
-        }
-    }
-
-    if (!found) {
-        sprintf("[fs-log] read: file not found '%s'\n", filename ? filename : "(null)");
-        sprintf("file not found");
-        return -1;
-    }
-    sprintf("[fs-log] read: found '%s' first_cl=%u size=%llu no_fat=%d\n",
-            filename, file_first_cluster, (unsigned long long)file_size, no_fat_chain ? 1 : 0);
-    if (file_size == 0 || file_first_cluster < 2) return 0;
-
-    size_t to_read = (file_size < max) ? (size_t)file_size : max;
-    size_t remaining = to_read;
-    uint8_t *dst = (uint8_t *)out;
-    uint32_t curr = file_first_cluster;
-    static uint8_t data_sec[4096];
-
-    while (remaining > 0 && curr >= 2 && curr <= vol->boot.cluster_count + 1) {
-        uint64_t base_lba = cluster_to_lba(vol, curr);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster && remaining > 0; s++) {
-            if (disk.read(vol->drive, base_lba + s, data_sec) != 0) {
-                sprintf("[fs-log] read: disk.read error at lba=%llu\n", (unsigned long long)(base_lba + s));
-                return -2;
-            }
-
-            size_t chunk = (remaining < vol->bytes_per_sector) ? remaining : vol->bytes_per_sector;
-            memcpy(dst, data_sec, chunk);
-            dst += chunk;
-            remaining -= chunk;
-            output += (int)chunk;
-        }
-
-        if (remaining > 0) {
-            curr = no_fat_chain ? (curr + 1) : next_fat_cluster(vol, curr);
-        }
-    }
-
-    sprintf("[fs-log] read: returning %d bytes\n", output);
-    return output;
-}
-
-static uint16_t calc_entry_checksum(const void *entry_set, size_t entry_count) {
-    const uint8_t *bytes = (const uint8_t *)entry_set;
-    size_t total_bytes = entry_count * 32;
-    uint16_t checksum = 0;
-
-    for (size_t i = 0; i < total_bytes; i++) {
-        if (i == 2 || i == 3) continue;
-        checksum = ((checksum << 15) | (checksum >> 1)) + bytes[i];
-    }
-    return checksum;
-}
-
-int write(exfat_vol *vol, const char *filename, const void *data, size_t len) {
-    uint16_t up_utf16[255] = {0};
-    uint8_t  name_len = 0;
-
-    while (filename[name_len] != '\0' && name_len < 255) {
-        uint16_t ch = (uint8_t)filename[name_len];
-        up_utf16[name_len] = vol->upcase_table[ch];
-        name_len++;
-    }
-    if (name_len == 0) return -1;
-
-    uint16_t name_hash = calc_name_hash(up_utf16, name_len);
-    sprintf("[fs-log] write: name='%s' len=%u hash=0x%04x write_len=%u\n",
-            filename, name_len, name_hash, (unsigned)len);
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, vol->boot.first_cluster, false);
-
-    uint64_t ext_lba = 0;
-    size_t   ext_slot_idx = 0;
-    bool     found = false;
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;
-        if ((slot->entry_type & 0x80) == 0) continue;
-        if (slot->entry_type != 0x85) continue;
-
-        file_entry f = *(const file_entry *)slot;
-        if ((f.attribute & 0x10) != 0 || f.secondary_count < 2) {
-            for (uint8_t s = 0; s < f.secondary_count; s++) dir_cursor_next(&cur);
-            continue;
-        }
-
-        uint64_t cur_ext_lba = cluster_to_lba(vol, cur.curr_cluster) + cur.curr_sector;
-        size_t   cur_ext_idx = cur.slot_in_sector;
-
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint8_t remaining_secondaries = f.secondary_count - 1;
-        if (ext.name_len == name_len && ext.name_hash == name_hash) {
-            uint8_t matched = 0;
-            bool same = true;
-            while (remaining_secondaries > 0) {
-                const dir_slot *name_slot = dir_cursor_next(&cur);
-                remaining_secondaries--;
-                if (!name_slot || name_slot->entry_type != 0xC1) {
-                    same = false;
-                    break;
-                }
-                const filename_entry *fn = (const filename_entry *)name_slot;
-                for (uint8_t j = 0; j < 15 && matched < name_len; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != up_utf16[matched]) {
-                        same = false;
-                    }
-                    matched++;
-                }
-            }
-            if (same && matched == name_len && remaining_secondaries == 0) {
-                ext_lba      = cur_ext_lba;
-                ext_slot_idx = cur_ext_idx;
-                found        = true;
-                break;
-            }
-        } else {
-            while (remaining_secondaries-- > 0) {
-                dir_cursor_next(&cur);
-            }
-        }
-    }
-
-    if (!found) {
-        sprintf("[fs-log] write: target '%s' not found (-8)\n", filename);
-        return -8;
-    }
-
-    uint32_t clusters_needed = (len == 0) ? 0 : (uint32_t)((len + vol->bytes_per_cluster - 1) / vol->bytes_per_cluster);
-    uint32_t first_cluster = 0;
-
-    if (clusters_needed > 0) {
-        first_cluster = alloc_contiguous_clusters(vol, clusters_needed);
-        if (first_cluster == 0) return -2;
-
-        const uint8_t *src = (const uint8_t *)data;
-        size_t remaining = len;
-        static uint8_t write_sec[4096];
-
-        for (uint32_t c = 0; c < clusters_needed; c++) {
-            uint64_t base_lba = cluster_to_lba(vol, first_cluster + c);
-
-            for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
-                memset(write_sec, 0, vol->bytes_per_sector);
-                if (remaining > 0) {
-                    size_t chunk = (remaining < vol->bytes_per_sector) ? remaining : vol->bytes_per_sector;
-                    memcpy(write_sec, src, chunk);
-                    src += chunk;
-                    remaining -= chunk;
-                }
-                if (disk.write(vol->drive, base_lba + s, write_sec) != 0) {
-                    free_cluster_run(vol, first_cluster, clusters_needed);
-                    return -3;
-                }
-            }
-        }
-    }
-
-    static uint8_t dir_sec[4096];
-    if (disk.read(vol->drive, ext_lba, dir_sec) != 0) {
-        if (clusters_needed > 0) free_cluster_run(vol, first_cluster, clusters_needed);
-        return -4;
-    }
-
-    stream_extension *ext_ptr = &((stream_extension *)dir_sec)[ext_slot_idx];
-    ext_ptr->secondary_flags   = (clusters_needed > 0) ? 0x03 : 0x01;
-    ext_ptr->first_cluster     = first_cluster;
-    ext_ptr->valid_data_length = len;
-    ext_ptr->data_length       = len;
-
-    if (disk.write(vol->drive, ext_lba, dir_sec) != 0) {
-        if (clusters_needed > 0) free_cluster_run(vol, first_cluster, clusters_needed);
-        return -6;
-    }
-
-    sprintf("[fs-log] write: wrote %u bytes at cluster %u\n", (unsigned)len, first_cluster);
-    return (len > 0x7FFFFFFF) ? 0x7FFFFFFF : (int)len;
-}
-
-int create(exfat_vol *vol, const char *filename) {
-    uint16_t raw_utf16[255] = {0};
-    uint16_t up_utf16[255]  = {0};
-    uint8_t  name_len = 0;
-
-    while (filename[name_len] != '\0' && name_len < 255) {
-        uint16_t ch = (uint8_t)filename[name_len];
-        raw_utf16[name_len] = ch;
-        up_utf16[name_len]  = vol->upcase_table[ch];
-        name_len++;
-    }
-    if (name_len == 0) return -1;
-
-    uint16_t name_hash    = calc_name_hash(up_utf16, name_len);
-    uint8_t  name_entries = (name_len + 14) / 15;
-    uint8_t  total_slots  = 2 + name_entries;
-
-    sprintf("[fs-log] create: name='%s' len=%u slots=%u\n", filename, name_len, total_slots);
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, vol->boot.first_cluster, false);
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;
-        if ((slot->entry_type & 0x80) == 0) continue;
-        if (slot->entry_type != 0x85) continue;
-
-        file_entry f = *(const file_entry *)slot;
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint8_t remaining = f.secondary_count - 1;
-        if (ext.name_len == name_len && ext.name_hash == name_hash) {
-            uint8_t matched = 0;
-            bool same = true;
-            while (remaining > 0) {
-                const dir_slot *name_slot = dir_cursor_next(&cur);
-                remaining--;
-                if (!name_slot || name_slot->entry_type != 0xC1) { same = false; break; }
-
-                const filename_entry *fn = (const filename_entry *)name_slot;
-                for (uint8_t j = 0; j < 15 && matched < name_len; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != up_utf16[matched]) same = false;
-                    matched++;
-                }
-            }
-            if (same && matched == name_len) {
-                sprintf("[fs-log] create: '%s' already exists (-2)\n", filename);
-                return -2;
-            }
-        } else {
-            while (remaining-- > 0) dir_cursor_next(&cur);
-        }
-    }
-
-    static dir_slot bundle[19];
-    memset(bundle, 0, sizeof(bundle));
-
-    file_entry *f = (file_entry *)&bundle[0];
-    f->entry             = 0x85;
-    f->secondary_count   = total_slots - 1;
-    f->attribute         = 0x0020;
-    f->created_tz_offset = encode_tz(480);
-    f->last_modified_tz  = encode_tz(480);
-
-    stream_extension *ext = (stream_extension *)&bundle[1];
-    ext->entry             = 0xC0;
-    ext->secondary_flags   = 0x01;
-    ext->name_len          = name_len;
-    ext->name_hash         = name_hash;
-    ext->valid_data_length = 0;
-    ext->first_cluster     = 0;
-    ext->data_length       = 0;
-
-    uint8_t char_idx = 0;
-    for (uint8_t e = 0; e < name_entries; e++) {
-        filename_entry *fn = (filename_entry *)&bundle[2 + e];
-        fn->entry = 0xC1;
-        for (uint8_t j = 0; j < 15 && char_idx < name_len; j++) {
-            fn->filename[j] = raw_utf16[char_idx++];
-        }
-    }
-
-    f->checksum = calc_entry_checksum(bundle, total_slots);
-
-    uint32_t dir_cluster   = vol->boot.first_cluster;
-    size_t   slots_per_sec = vol->bytes_per_sector / 32;
-    uint8_t  free_run      = 0;
-
-    uint64_t slot_lbas[19];
-    size_t   slot_offsets[19];
-    static uint8_t dir_sec[4096];
-
-    while (dir_cluster >= 2 && dir_cluster <= vol->boot.cluster_count + 1) {
-        uint64_t base_lba = cluster_to_lba(vol, dir_cluster);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
-            uint64_t lba = base_lba + s;
-            if (disk.read(vol->drive, lba, dir_sec) != 0) return -3;
-
-            dir_slot *slots = (dir_slot *)dir_sec;
-            for (size_t i = 0; i < slots_per_sec; i++) {
-                if ((slots[i].entry_type & 0x80) == 0) {
-                    slot_lbas[free_run]    = lba;
-                    slot_offsets[free_run] = i;
-                    free_run++;
-
-                    if (free_run == total_slots) {
-                        for (uint8_t w = 0; w < total_slots; w++) {
-                            if (disk.read(vol->drive, slot_lbas[w], dir_sec) != 0) return -4;
-                            ((dir_slot *)dir_sec)[slot_offsets[w]] = bundle[w];
-                            if (disk.write(vol->drive, slot_lbas[w], dir_sec) != 0) return -5;
-                        }
-                        sprintf("[fs-log] create: created '%s' at lba=%llu slot=%u\n",
-                                filename, (unsigned long long)slot_lbas[0], (unsigned)slot_offsets[0]);
-                        return 0;
-                    }
-                } else {
-                    free_run = 0;
-                }
-            }
-        }
-        dir_cluster = next_fat_cluster(vol, dir_cluster);
-    }
-
-    sprintf("[fs-log] create: root dir full (-6)\n");
-    return -6;
-}
-
-static int str_eq_exfat(const exfat_vol *vol, const char *a, const char *b) {
-    while (*a && *b) {
-        uint16_t ua = vol->upcase_table[(uint8_t)*a];
-        uint16_t ub = vol->upcase_table[(uint8_t)*b];
-        if (ua != ub) return 0;
-        a++;
-        b++;
-    }
-    return *a == *b;
-}
-
-int find_file(exfat_vol *vol, uint32_t dir_start_cluster, bool no_fat_chain,
-              const char *target_name, file_entry *out_file, stream_extension *out_ext) {
-    uint32_t dir_cluster   = dir_start_cluster;
-    size_t   slots_per_sec = vol->bytes_per_sector / 32;
-
-    static uint8_t  dir_sec[4096];
-    static dir_slot bundle[19];
-    uint8_t collected      = 0;
-    uint8_t expected_slots = 0;
-    char    name_buf[256];
-
-    while (dir_cluster >= 2 && dir_cluster <= vol->boot.cluster_count + 1) {
-        uint64_t base_lba = cluster_to_lba(vol, dir_cluster);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
-            if (disk.read(vol->drive, base_lba + s, dir_sec) != 0) return -1;
-
-            dir_slot *slots = (dir_slot *)dir_sec;
-            for (size_t i = 0; i < slots_per_sec; i++) {
-                uint8_t type = slots[i].entry_type;
-
-                if (type == 0x00) {
-                    return -1;
-                }
-
-                if (collected > 0) {
-                    if ((type & 0x80) == 0) {
-                        collected      = 0;
-                        expected_slots = 0;
-                        continue;
-                    }
-
-                    if (collected < 19) {
-                        bundle[collected] = slots[i];
-                    }
-                    collected++;
-
-                    if (collected == expected_slots) {
-                        file_entry       *f   = (file_entry *)&bundle[0];
-                        stream_extension *ext = (stream_extension *)&bundle[1];
-
-                        if (ext->entry == 0xC0) {
-                            uint8_t char_idx     = 0;
-                            uint8_t name_entries = (ext->name_len + 14) / 15;
-
-                            for (uint8_t e = 0; e < name_entries && (2 + e) < expected_slots; e++) {
-                                filename_entry *fn = (filename_entry *)&bundle[2 + e];
-                                if (fn->entry != 0xC1) break;
-
-                                for (uint8_t j = 0; j < 15 && char_idx < ext->name_len; j++) {
-                                    uint16_t ch = fn->filename[j];
-                                    name_buf[char_idx++] = (ch < 0x80) ? (char)ch : '?';
-                                }
-                            }
-                            name_buf[char_idx] = '\0';
-
-                            if (str_eq_exfat(vol, name_buf, target_name)) {
-                                if (out_file) *out_file = *f;
-                                if (out_ext)  *out_ext  = *ext;
-                                return 0;
-                            }
-                        }
-
-                        collected      = 0;
-                        expected_slots = 0;
-                    }
-                    continue;
-                }
-
-                if (type == 0x85) {
-                    file_entry *f = (file_entry *)&slots[i];
-                    if (f->secondary_count >= 2 && f->secondary_count <= 18) {
-                        bundle[0]      = slots[i];
-                        expected_slots = 1 + f->secondary_count;
-                        collected      = 1;
-                    }
-                }
-            }
-        }
-
-        dir_cluster = no_fat_chain ? (dir_cluster + 1) : next_fat_cluster(vol, dir_cluster);
-    }
-
-    return -1;
-}
-
-static int resolve_dir(exfat_vol *vol, const char *path, uint32_t *out_cluster, bool *out_no_fat_chain) {
-    uint32_t curr_cluster = vol->boot.first_cluster;
-    bool     curr_no_fat  = false;
-
-    if (!path || path[0] == '\0' || (path[0] == '/' && path[1] == '\0')) {
-        *out_cluster      = curr_cluster;
-        *out_no_fat_chain = curr_no_fat;
-        return 0;
-    }
-
-    char part[256];
-    const char *p = path;
-
-    while (*p) {
-        while (*p == '/') p++;
-        if (*p == '\0') break;
-
-        size_t len = 0;
-        while (*p && *p != '/' && len < 255) {
-            part[len++] = *p++;
-        }
-        part[len] = '\0';
-
-        file_entry       fe;
-        stream_extension ext;
-        if (find_file(vol, curr_cluster, curr_no_fat, part, &fe, &ext) != 0) {
-            return -1;
-        }
-
-        if (!(fe.attribute & 0x0010)) {
-            return -1;
-        }
-
-        curr_cluster = ext.first_cluster;
-        curr_no_fat  = (ext.secondary_flags & 0x02) != 0;
-    }
-
-    *out_cluster      = curr_cluster;
-    *out_no_fat_chain = curr_no_fat;
-    return 0;
-}
-
-int list_dir(exfat_vol *vol, const char *dir_path, file *out_entries, size_t max_entries) {
-    uint32_t dir_cluster;
-    bool     no_fat_chain;
-
-    if (resolve_dir(vol, dir_path, &dir_cluster, &no_fat_chain) != 0) {
-        return -1;
-    }
-
-    size_t slots_per_sec = vol->bytes_per_sector / 32;
-    size_t found_count   = 0;
-
-    static uint8_t  dir_sec[4096];
-    static dir_slot bundle[19];
-    uint8_t collected      = 0;
-    uint8_t expected_slots = 0;
-
-    while (dir_cluster >= 2 && dir_cluster <= vol->boot.cluster_count + 1) {
-        uint64_t base_lba = cluster_to_lba(vol, dir_cluster);
-
-        for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
-            if (disk.read(vol->drive, base_lba + s, dir_sec) != 0) return -1;
-
-            dir_slot *slots = (dir_slot *)dir_sec;
-            for (size_t i = 0; i < slots_per_sec; i++) {
-                uint8_t type = slots[i].entry_type;
-
-                if (type == 0x00) {
-                    return (int)found_count;
-                }
-
-                if (collected > 0) {
-                    if ((type & 0x80) == 0) {
-                        collected      = 0;
-                        expected_slots = 0;
-                        continue;
-                    }
-
-                    if (collected < 19) {
-                        bundle[collected] = slots[i];
-                    }
-                    collected++;
-
-                    if (collected == expected_slots) {
-                        file_entry       *f   = (file_entry *)&bundle[0];
-                        stream_extension *ext = (stream_extension *)&bundle[1];
-
-                        if (ext->entry == 0xC0 && found_count < max_entries) {
-                            out_entries[found_count].size = ext->data_length;
-                            out_entries[found_count].attr = f->attribute;
-
-                            uint8_t char_idx     = 0;
-                            uint8_t name_entries = (ext->name_len + 14) / 15;
-
-                            for (uint8_t e = 0; e < name_entries && (2 + e) < expected_slots; e++) {
-                                filename_entry *fn = (filename_entry *)&bundle[2 + e];
-                                if (fn->entry != 0xC1) break;
-
-                                for (uint8_t j = 0; j < 15 && char_idx < ext->name_len; j++) {
-                                    uint16_t ch = fn->filename[j];
-                                    out_entries[found_count].name[char_idx++] = (ch < 0x80) ? (char)ch : '?';
-                                }
-                            }
-                            out_entries[found_count].name[char_idx] = '\0';
-                            found_count++;
-                        }
-
-                        collected      = 0;
-                        expected_slots = 0;
-                    }
-                    continue;
-                }
-
-                if (type == 0x85) {
-                    file_entry *f = (file_entry *)&slots[i];
-                    if (f->secondary_count >= 2 && f->secondary_count <= 18) {
-                        bundle[0]      = slots[i];
-                        expected_slots = 1 + f->secondary_count;
-                        collected      = 1;
-                    }
-                }
-            }
-        }
-
-        dir_cluster = no_fat_chain ? (dir_cluster + 1) : next_fat_cluster(vol, dir_cluster);
-    }
-
-    return (int)found_count;
-}
-
-// deletes a file from the root dir and frees its bitmap clusters
-// -1 empty filename, -2 not found, -3/-4/-5 sata error
-int delete(exfat_vol *vol, const char *filename) {
-    uint16_t up_utf16[255] = {0};
-    uint8_t  name_len = 0;
-
-    while (filename[name_len] != '\0' && name_len < 255) {
-        uint16_t ch = (uint8_t)filename[name_len];
-        up_utf16[name_len] = vol->upcase_table[ch];
-        name_len++;
-    }
-    if (name_len == 0) return -1;
-
-    uint16_t name_hash = calc_name_hash(up_utf16, name_len);
-
-    // scan the root dir and track the LBA + slot index of every entry in the matching bundle
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, vol->boot.first_cluster, false);
-
-    uint64_t slot_lbas[19];
-    size_t   slot_offsets[19];
-    uint8_t  bundle_len = 0;
-
-    uint32_t file_first_cluster = 0;
-    uint64_t file_size          = 0;
-    bool     no_fat_chain       = false;
-    bool     found              = false;
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;             // hit end of directory, stop
-        if ((slot->entry_type & 0x80) == 0) continue;    // deleted slot, skip
-        if (slot->entry_type != 0x85) continue;          // system/secondary entry, skip
-
-        uint64_t f_lba = cluster_to_lba(vol, cur.curr_cluster) + cur.curr_sector;
-        size_t   f_idx = cur.slot_in_sector - 1;
-        file_entry f = *(const file_entry *)slot;
-
-        // skip directories (bit 4) or invalid secondary counts
-        if ((f.attribute & 0x10) != 0 || f.secondary_count < 2 || f.secondary_count > 18) {
-            for (uint8_t s = 0; s < f.secondary_count; s++) dir_cursor_next(&cur);
-            continue;
-        }
-
-        uint64_t ext_lba = cluster_to_lba(vol, cur.curr_cluster) + cur.curr_sector;
-        size_t   ext_idx = cur.slot_in_sector;
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint64_t name_lbas[17];
-        size_t   name_idxs[17];
-        uint8_t  saved_names = 0;
-        uint8_t  remaining_secondaries = f.secondary_count - 1;
-
-        if (ext.name_len == name_len && ext.name_hash == name_hash) {
-            uint8_t matched = 0;
-            bool name_ok = true;
-
-            while (remaining_secondaries > 0) {
-                uint64_t n_lba = cluster_to_lba(vol, cur.curr_cluster) + cur.curr_sector;
-                size_t   n_idx = cur.slot_in_sector;
-                const dir_slot *name_slot = dir_cursor_next(&cur);
-                remaining_secondaries--;
-
-                if (!name_slot || name_slot->entry_type != 0xC1) {
-                    name_ok = false;
-                    break;
-                }
-
-                if (saved_names < 17) {
-                    name_lbas[saved_names] = n_lba;
-                    name_idxs[saved_names] = n_idx;
-                    saved_names++;
-                }
-
-                const filename_entry *fn = (const filename_entry *)name_slot;
-                for (uint8_t j = 0; j < 15 && matched < name_len; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != up_utf16[matched]) {
-                        name_ok = false;
-                    }
-                    matched++;
-                }
-            }
-
-            if (name_ok && matched == name_len && remaining_secondaries == 0) {
-                bundle_len = 0;
-                slot_lbas[bundle_len]    = f_lba;
-                slot_offsets[bundle_len] = f_idx;
-                bundle_len++;
-
-                slot_lbas[bundle_len]    = ext_lba;
-                slot_offsets[bundle_len] = ext_idx;
-                bundle_len++;
-
-                for (uint8_t k = 0; k < saved_names; k++) {
-                    slot_lbas[bundle_len]    = name_lbas[k];
-                    slot_offsets[bundle_len] = name_idxs[k];
-                    bundle_len++;
-                }
-
-                file_first_cluster = ext.first_cluster;
-                file_size          = ext.data_length;
-                no_fat_chain       = (ext.secondary_flags & 0x02) != 0;
-                found              = true;
-                break;
-            }
-        } else {
-            while (remaining_secondaries-- > 0) {
-                dir_cursor_next(&cur);
-            }
-        }
-    }
-
-    if (!found) return -2;
-
-    // mark every slot in the entry bundle as deleted by clearing bit 7 of entry_type
-    static uint8_t dir_sec[4096];
-    for (uint8_t w = 0; w < bundle_len; w++) {
-        if (disk.read(vol->drive, slot_lbas[w], dir_sec) != 0) return -3;
-        dir_slot *slots = (dir_slot *)dir_sec;
-        slots[slot_offsets[w]].entry_type &= (uint8_t)~0x80;
-        if (disk.write(vol->drive, slot_lbas[w], dir_sec) != 0) return -4;
-    }
-
-    // free allocated clusters in the bitmap if the file had data
-    if (file_size > 0 && file_first_cluster >= 2) {
-        uint32_t cluster_count = (uint32_t)((file_size + vol->bytes_per_cluster - 1) / vol->bytes_per_cluster);
-        if (no_fat_chain) {
-            for (uint32_t c = 0; c < cluster_count; c++) {
-                if (!set_bitmap_bit(vol, file_first_cluster + c, false)) return -5;
-            }
-        } else {
-            uint32_t curr = file_first_cluster;
-            for (uint32_t c = 0; c < cluster_count && curr >= 2 && curr <= vol->boot.cluster_count + 1; c++) {
-                uint32_t next = next_fat_cluster(vol, curr);
-                if (!set_bitmap_bit(vol, curr, false)) return -5;
-                curr = next;
-            }
-        }
-    }
-
-    return 0;
-}
-
-bool exists(exfat_vol *vol, const char *filename) {
-    if (!vol || !filename || filename[0] == '\0') return false;
-
-    uint16_t utf16_filename[255];
-    uint8_t target_length = prepare_target_name(vol, filename, utf16_filename);
-    uint16_t target_hash  = calc_name_hash(utf16_filename, target_length);
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, vol->boot.first_cluster, false);
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;          // end of directory
-        if ((slot->entry_type & 0x80) == 0) continue; // deleted entry
-        if (slot->entry_type != 0x85) continue;       // non-file/dir entry
-
-        file_entry f = *(const file_entry *)slot;
-        if (f.secondary_count < 2) {
-            for (uint8_t s = 0; s < f.secondary_count; s++) dir_cursor_next(&cur);
-            continue;
-        }
-
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint8_t remaining_secondaries = f.secondary_count - 1;
-
-        if (ext.name_len == target_length && ext.name_hash == target_hash) {
-            uint8_t matched_chars = 0;
-            bool name_ok = true;
-
-            while (remaining_secondaries > 0) {
-                const dir_slot *name_slot = dir_cursor_next(&cur);
-                remaining_secondaries--;
-                if (!name_slot || name_slot->entry_type != 0xC1) {
-                    name_ok = false;
-                    break;
-                }
-
-                const filename_entry *fn = (const filename_entry *)name_slot;
-                for (uint8_t j = 0; j < 15 && matched_chars < target_length; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != utf16_filename[matched_chars]) {
-                        name_ok = false;
-                    }
-                    matched_chars++;
-                }
-            }
-
-            if (name_ok && matched_chars == target_length) {
-                return true;
-            }
-        } else {
-            while (remaining_secondaries-- > 0) {
-                dir_cursor_next(&cur);
-            }
-        }
-    }
-
-    return false;
-}
-
-int append(exfat_vol *vol, const char *filename, const void *data, size_t len) {
-    if (!vol || !filename || !data || len == 0) return 0;
-
-    uint16_t up_utf16[255] = {0};
-    uint8_t name_len = 0;
-
-    while (filename[name_len] != '\0' && name_len < 255) {
-        uint16_t ch = (uint8_t)filename[name_len];
-        up_utf16[name_len] = vol->upcase_table[ch];
-        name_len++;
-    }
-    if (name_len == 0) return -1;
-
-    uint16_t name_hash = calc_name_hash(up_utf16, name_len);
-    sprintf("[fs-log] append: name='%s' len=%u hash=0x%04x\n",
-            filename, name_len, name_hash, (unsigned)len);
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, vol->boot.first_cluster, false);
-
-    uint64_t ext_lba = 0;
-    size_t ext_slot_idx = 0;
-    uint32_t old_cluster = 0;
-    uint64_t old_len = 0;
-    bool found = false;
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;
-        if ((slot->entry_type & 0x80) == 0) continue;
-        if (slot->entry_type != 0x85) continue;
-
-        file_entry f = *(const file_entry *)slot;
-        if ((f.attribute & 0x10) != 0 || f.secondary_count < 2) {
-            for (uint8_t s = 0; s < f.secondary_count; s++) dir_cursor_next(&cur);
-            continue;
-        }
-
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-
-        uint64_t cur_ext_lba = cluster_to_lba(vol, cur.curr_cluster) + cur.curr_sector;
-        size_t cur_ext_idx = (cur.slot_in_sector > 0) ? (cur.slot_in_sector - 1) : 0;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint8_t remaining_secondaries = f.secondary_count - 1;
-        if (ext.name_len == name_len && ext.name_hash == name_hash) {
-            uint8_t matched = 0;
-            bool same = true;
-            while (remaining_secondaries > 0) {
-                const dir_slot *name_slot = dir_cursor_next(&cur);
-                remaining_secondaries--;
-                if (!name_slot || name_slot->entry_type != 0xC1) {
-                    same = false;
-                    break;
-                }
-                const filename_entry *fn = (const filename_entry *)name_slot;
-                for (uint8_t j = 0; j < 15 && matched < name_len; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != up_utf16[matched]) {
-                        same = false;
-                    }
-                    matched++;
-                }
-            }
-            if (same && matched == name_len && remaining_secondaries == 0) {
-                ext_lba      = cur_ext_lba;
-                ext_slot_idx = cur_ext_idx;
-                old_cluster  = ext.first_cluster;
-                old_len      = ext.data_length;
-                found        = true;
-                break;
-            }
-        } else {
-            while (remaining_secondaries-- > 0) {
-                dir_cursor_next(&cur);
-            }
-        }
-    }
-
-    if (!found) {
-        sprintf("[fs-log] append: target '%s' not found (-8)\n", filename);
-        return -8;
-    }
-
-    size_t read_cap = (old_len > 0 && old_cluster >= 2 && old_len <= (size_t)-1)
-                      ? (size_t)old_len
-                      : 0;
-    size_t alloc_cap = read_cap + len;
-    if (alloc_cap == 0) return 0;
-
-    uint8_t *app_buf = (uint8_t *)kmalloc(alloc_cap);
-    if (!app_buf) return -2;
-
-    size_t total_len = 0;
-
-    if (read_cap > 0) {
-        int existing = read(vol, (char *)filename, app_buf, read_cap);
-        if (existing > 0) {
-            size_t raw_len = ((size_t)existing < read_cap) ? (size_t)existing : read_cap;
-            // Stop at the first '\0' marking the end of existing file data
-            while (total_len < raw_len && app_buf[total_len] != '\0') {
-                total_len++;
-            }
-        }
-    }
-
-    const uint8_t *src = (const uint8_t *)data;
-    memcpy(app_buf + total_len, src, len);
-    total_len += len;
-
-    // Also stop before any trailing '\0' in the appended data if callers pass a NUL-terminated string
-    while (total_len > 0 && app_buf[total_len - 1] == '\0') {
-        total_len--;
-    }
-
-    if (total_len == 0) {
-        kfree(app_buf);
-        return 0;
-    }
-
-    uint32_t clusters_needed = (uint32_t)((total_len + vol->bytes_per_cluster - 1) / vol->bytes_per_cluster);
-    uint32_t first_cluster = alloc_contiguous_clusters(vol, clusters_needed);
-    if (first_cluster == 0) {
-        kfree(app_buf);
+static int exfat_cursor_read_slot(dir_cursor *cur, uint64_t dir_len,
+                                  uint32_t byte_offset, dir_slot *out_slot) {
+    if (!cur || !cur->vol || !out_slot) return -1;
+    if ((uint64_t)byte_offset + EXFAT_ENTRY_SIZE > dir_len) return 0;
+
+    uint64_t cluster_idx = byte_offset / cur->vol->bytes_per_cluster;
+    uint64_t within_cluster = byte_offset % cur->vol->bytes_per_cluster;
+    uint32_t sector_idx = (uint32_t)(within_cluster / cur->vol->bytes_per_sector);
+    size_t slot_idx = (size_t)((within_cluster % cur->vol->bytes_per_sector) / EXFAT_ENTRY_SIZE);
+
+    uint32_t cluster = 0;
+    if (exfat_chain_cluster(cur->vol, cur->curr_cluster, dir_len,
+                            cur->no_fat_chain, cluster_idx, &cluster) != 0) {
         return -2;
     }
 
-    const uint8_t *wsrc = app_buf;
-    size_t remaining = total_len;
-    static uint8_t write_sec[4096];
-
-    for (uint32_t c = 0; c < clusters_needed; c++) {
-        uint64_t base_lba = cluster_to_lba(vol, first_cluster + c);
-        for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
-            memset(write_sec, 0, vol->bytes_per_sector);
-            if (remaining > 0) {
-                size_t chunk = (remaining < vol->bytes_per_sector) ? remaining : vol->bytes_per_sector;
-                memcpy(write_sec, wsrc, chunk);
-                wsrc += chunk;
-                remaining -= chunk;
-            }
-            if (disk.write(vol->drive, base_lba + s, write_sec) != 0) {
-                free_cluster_run(vol, first_cluster, clusters_needed);
-                kfree(app_buf);
-                return -3;
-            }
-        }
+    if (!cur->sector_loaded || cur->curr_sector != sector_idx ||
+        cur->slot_in_sector != slot_idx) {
+        uint64_t lba = exfat_cluster_lba(cur->vol, cluster) + sector_idx;
+        if (exfat_read_sector(cur->vol, lba, cur->sec_buf) != 0) return -3;
+        cur->curr_sector = sector_idx;
+        cur->slot_in_sector = slot_idx;
+        cur->sector_loaded = true;
     }
 
-    kfree(app_buf);
-
-    static uint8_t dir_sec[4096];
-    if (disk.read(vol->drive, ext_lba, dir_sec) != 0) {
-        free_cluster_run(vol, first_cluster, clusters_needed);
-        return -4;
-    }
-
-    stream_extension *ext_ptr = &((stream_extension *)dir_sec)[ext_slot_idx];
-    ext_ptr->secondary_flags   = 0x03;
-    ext_ptr->first_cluster     = first_cluster;
-    ext_ptr->valid_data_length = total_len;
-    ext_ptr->data_length       = total_len;
-
-    if (disk.write(vol->drive, ext_lba, dir_sec) != 0) {
-        free_cluster_run(vol, first_cluster, clusters_needed);
-        return -6;
-    }
-
-    sprintf("[fs-log] append: total %u bytes at cluster %u\n", (unsigned)total_len, first_cluster);
-    return (int)len;
+    memcpy(out_slot, cur->sec_buf + slot_idx * EXFAT_ENTRY_SIZE, EXFAT_ENTRY_SIZE);
+    return 1;
 }
 
-typedef struct {
-    bool found;
-    bool is_dir;
-    uint32_t first_cluster;
-    uint64_t data_length;
-    bool no_fat_chain;
-} exfat_path_hit;
+static int exfat_scan_dir(const exfat_vol *vol,
+                          uint32_t dir_cluster, uint64_t dir_len, bool dir_no_fat,
+                          const char *target_name,
+                          exfat_node_t *out_node,
+                          exfat_readdir_cb cb, void *cb_ctx) {
+    dir_cursor cur;
+    exfat_cursor_init(&cur, vol, dir_cluster, dir_len, dir_no_fat);
 
-static uint32_t g_cwd_cluster = 0;
-static bool g_cwd_no_fat = false;
+    dir_slot slot;
+    uint32_t offset = 0;
 
-static uint32_t get_cwd_cluster(const exfat_vol *vol) {
-    if (g_cwd_cluster >= 2) return g_cwd_cluster;
-    return vol->boot.first_cluster;
-}
+    while ((uint64_t)offset + EXFAT_ENTRY_SIZE <= dir_len) {
+        int rc = exfat_cursor_read_slot(&cur, dir_len, offset, &slot);
+        if (rc <= 0) break;
 
-static bool get_cwd_no_fat(void) {
-    return g_cwd_no_fat;
-}
+        if (slot.entry_type == ENTRY_EOD) break;
 
-static void set_cwd(const exfat_vol *vol, uint32_t cluster, bool no_fat) {
-    (void)vol;
-    g_cwd_cluster = cluster;
-    g_cwd_no_fat = no_fat;
-}
-
-static bool find_child_in_cluster(const exfat_vol *vol, uint32_t dir_cluster, bool dir_no_fat,
-                                  const char *name, size_t name_len, exfat_path_hit *out) {
-    memset(out, 0, sizeof(*out));
-    if (name_len == 0 || name_len > 255) return false;
-
-    uint16_t up_utf16[255] = {0};
-    for (size_t i = 0; i < name_len; i++) {
-        up_utf16[i] = vol->upcase_table[(uint8_t)name[i]];
-    }
-    uint16_t target_hash = calc_name_hash(up_utf16, (uint8_t)name_len);
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, dir_cluster, dir_no_fat);
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) break;
-        if ((slot->entry_type & 0x80) == 0 || slot->entry_type != 0x85) continue;
-
-        file_entry f = *(const file_entry *)slot;
-        if (f.secondary_count < 2) {
-            for (uint8_t s = 0; s < f.secondary_count; s++) dir_cursor_next(&cur);
+        if (slot.entry_type != ENTRY_FS_OR_DIR) {
+            offset += EXFAT_ENTRY_SIZE;
             continue;
         }
 
-        const dir_slot *ext_slot = dir_cursor_next(&cur);
-        if (!ext_slot || ext_slot->entry_type != 0xC0) break;
-        stream_extension ext = *(const stream_extension *)ext_slot;
-
-        uint8_t remaining = f.secondary_count - 1;
-        if (ext.name_len == name_len && ext.name_hash == target_hash) {
-            uint8_t matched = 0;
-            bool same = true;
-            while (remaining > 0) {
-                const dir_slot *ns = dir_cursor_next(&cur);
-                remaining--;
-                if (!ns || ns->entry_type != 0xC1) { same = false; break; }
-                const filename_entry *fn = (const filename_entry *)ns;
-                for (uint8_t j = 0; j < 15 && matched < name_len; j++) {
-                    if (vol->upcase_table[fn->filename[j]] != up_utf16[matched]) same = false;
-                    matched++;
-                }
-            }
-            if (same && matched == name_len && remaining == 0) {
-                out->found = true;
-                out->is_dir = (f.attribute & 0x10) != 0;
-                out->first_cluster = ext.first_cluster;
-                out->data_length = ext.data_length;
-                out->no_fat_chain = (ext.secondary_flags & 0x02) != 0;
-                return true;
-            }
-        } else {
-            while (remaining-- > 0) dir_cursor_next(&cur);
+        const file_entry *fe = (const file_entry *)&slot;
+        uint8_t secondary_count = fe->secondary_count;
+        if (secondary_count < 2 ||
+            (uint64_t)offset + (secondary_count + 1u) * EXFAT_ENTRY_SIZE > dir_len) {
+            offset += EXFAT_ENTRY_SIZE;
+            continue;
         }
-    }
-    return false;
-}
 
-static int walk_to_parent(const exfat_vol *vol, const char *path,
-                          uint32_t *out_parent_cl, bool *out_parent_nofat,
-                          const char **out_leaf, size_t *out_leaf_len,
-                          exfat_path_hit *out_leaf_hit) {
-    if (!vol || !path || path[0] == '\0') return -1;
+        dir_slot set_buf[EXFAT_MAX_SET_ENTRIES];
+        uint32_t total_slots = (uint32_t)secondary_count + 1u;
+        if (total_slots > EXFAT_MAX_SET_ENTRIES) {
+            offset += EXFAT_ENTRY_SIZE;
+            continue;
+        }
 
-    uint32_t curr_cl = (path[0] == '/') ? vol->boot.first_cluster : get_cwd_cluster(vol);
-    bool curr_nofat = (path[0] == '/') ? false : get_cwd_no_fat();
-    const char *p = path;
+        if (exfat_chain_read(vol, dir_cluster, dir_len, dir_no_fat,
+                             offset, set_buf, total_slots * EXFAT_ENTRY_SIZE) !=
+            (int)(total_slots * EXFAT_ENTRY_SIZE)) {
+            return -2;
+        }
 
-    while (*p == '/') p++;
-    if (*p == '\0') return -1;
+        const file_entry *f = (const file_entry *)&set_buf[0];
+        uint16_t stored_csum = exfat_read_u16_le((const uint8_t *)&f->checksum);
+        if (exfat_checksum_entries(set_buf, total_slots) != stored_csum) {
+            offset += total_slots * EXFAT_ENTRY_SIZE;
+            continue;
+        }
 
-    while (true) {
-        const char *seg = p;
-        while (*p != '\0' && *p != '/') p++;
-        size_t seg_len = (size_t)(p - seg);
+        if (set_buf[1].entry_type != ENTRY_EXTENSION) {
+            offset += total_slots * EXFAT_ENTRY_SIZE;
+            continue;
+        }
 
-        const char *next_p = p;
-        while (*next_p == '/') next_p++;
+        const stream_extension *se = (const stream_extension *)&set_buf[1];
+        uint8_t name_len = se->name_len;
+        uint16_t name_u16[EXFAT_MAX_NAME];
+        uint8_t copied = 0;
 
-        if (*next_p == '\0') {
-            *out_parent_cl = curr_cl;
-            *out_parent_nofat = curr_nofat;
-            *out_leaf = seg;
-            *out_leaf_len = seg_len;
-            if (out_leaf_hit) {
-                find_child_in_cluster(vol, curr_cl, curr_nofat, seg, seg_len, out_leaf_hit);
+        for (uint32_t s = 2; s < total_slots && copied < name_len; s++) {
+            if (set_buf[s].entry_type != ENTRY_FILENAME) break;
+            const filename_entry *ne = (const filename_entry *)&set_buf[s];
+            for (uint32_t k = 0; k < 15 && copied < name_len; k++) {
+                name_u16[copied++] = exfat_read_u16_le((const uint8_t *)&ne->filename[k]);
+            }
+        }
+
+        uint16_t attr = exfat_read_u16_le((const uint8_t *)&f->attribute);
+        bool is_dir = (attr & EXFAT_ATTR_DIRECTORY) != 0;
+        bool no_fat = (se->secondary_flags & EXFAT_STREAM_NO_FAT) != 0;
+        uint32_t first_c = exfat_read_u32_le((const uint8_t *)&se->first_cluster);
+        uint64_t valid_len = exfat_read_u64_le((const uint8_t *)&se->valid_data_length);
+        uint64_t data_len = exfat_read_u64_le((const uint8_t *)&se->data_length);
+
+        if (target_name && exfat_ascii_eq_ci(vol, name_u16, copied, target_name)) {
+            if (out_node) {
+                out_node->attr = attr;
+                out_node->is_dir = is_dir;
+                out_node->no_fat_chain = no_fat;
+                out_node->first_cluster = first_c;
+                out_node->valid_data_length = valid_len;
+                out_node->data_length = data_len;
+                out_node->dir_first_cluster = dir_cluster;
+                out_node->dir_data_length = dir_len;
+                out_node->dir_no_fat_chain = dir_no_fat;
+                out_node->entry_offset = offset;
+                out_node->entry_count = total_slots;
             }
             return 0;
         }
 
-        exfat_path_hit step;
-        if (!find_child_in_cluster(vol, curr_cl, curr_nofat, seg, seg_len, &step) || !step.is_dir) {
-            return -2;
+        if (cb) {
+            file ent;
+            memset(&ent, 0, sizeof(ent));
+            exfat_u16_to_ascii(name_u16, copied, ent.name);
+            ent.size = is_dir ? 0 : data_len;
+            ent.attr = attr;
+            if (cb(&ent, cb_ctx) != 0) return 1;
         }
-        curr_cl = step.first_cluster;
-        curr_nofat = step.no_fat_chain;
-        p = next_p;
+
+        offset += total_slots * EXFAT_ENTRY_SIZE;
     }
+
+    return target_name ? -1 : 0;
 }
 
-static int write_slot_bundle_to_dir(const exfat_vol *vol, uint32_t dir_cl, bool dir_nofat,
-                                    const dir_slot *bundle, uint8_t total_slots) {
-    if (!vol || !bundle || total_slots == 0 || dir_cl < 2) return -1;
-
-    static dir_cursor cur;
-    dir_cursor_init(&cur, vol, dir_cl, dir_nofat);
-
-    uint32_t run_c = 0, run_s = 0;
-    size_t run_i = 0;
-    uint8_t run_n = 0;
-    size_t slots_per_sec = vol->bytes_per_sector / 32;
-    if (slots_per_sec == 0 || vol->bytes_per_sector > 4096) return -1;
-
-    static uint8_t sec_buf[4096];
-
-    const dir_slot *slot;
-    while ((slot = dir_cursor_next(&cur)) != NULL) {
-        if (slot->entry_type == 0x00) {
-            break;
-        }
-
-        if ((slot->entry_type & 0x80) == 0) {
-            if (run_n == 0) {
-                run_c = cur.curr_cluster;
-                run_s = cur.curr_sector;
-                run_i = cur.slot_in_sector - 1;
-            }
-            run_n++;
-
-            if (run_n == total_slots) {
-                uint32_t c = run_c, s = run_s;
-                size_t idx = run_i;
-                for (uint8_t k = 0; k < total_slots; k++) {
-                    if (idx >= slots_per_sec) {
-                        idx = 0;
-                        s++;
-                        if (s >= vol->sectors_per_cluster) {
-                            s = 0;
-                            c = dir_nofat ? (c + 1) : next_fat_cluster(vol, c);
-                            if (c < 2) return -5;
-                        }
-                    }
-                    uint64_t lba = cluster_to_lba(vol, c) + s;
-                    if (disk.read(vol->drive, lba, sec_buf) != 0) return -5;
-                    ((dir_slot *)sec_buf)[idx] = bundle[k];
-                    if (disk.write(vol->drive, lba, sec_buf) != 0) return -6;
-                    idx++;
-                }
-                return 0;
-            }
-        } else {
-            run_n = 0;
-        }
-    }
-
-    return -7;
+static int exfat_find_in_dir(const exfat_vol *vol,
+                             uint32_t dir_cluster, uint64_t dir_len, bool dir_no_fat,
+                             const char *target_name,
+                             exfat_node_t *out_node) {
+    return exfat_scan_dir(vol, dir_cluster, dir_len, dir_no_fat,
+                          target_name, out_node, NULL, NULL);
 }
 
-int mkdir(exfat_vol *vol, const char *path) {
-    uint32_t parent_cl = 0;
-    bool parent_nofat = false;
-    const char *leaf = NULL;
-    size_t leaf_len = 0;
-    exfat_path_hit existing;
+static int exfat_lookup_abs(const exfat_vol *vol, const char *abs_path, exfat_node_t *out_node) {
+    if (!vol || !abs_path || !out_node || abs_path[0] != '/') return -1;
 
-    if (walk_to_parent(vol, path, &parent_cl, &parent_nofat, &leaf, &leaf_len, &existing) != 0) {
-        return -1;
-    }
-    if (leaf_len == 0 || leaf_len > 255) return -1;
-    if (existing.found) return -2;
+    uint32_t cur_cluster = g_exfat_root_cluster;
+    uint64_t cur_len = g_exfat_root_len;
+    bool cur_no_fat = g_exfat_root_no_fat;
 
-    uint16_t raw_utf16[255] = {0};
-    uint16_t up_utf16[255] = {0};
-    for (size_t i = 0; i < leaf_len; i++) {
-        uint16_t ch = (uint8_t)leaf[i];
-        raw_utf16[i] = ch;
-        up_utf16[i] = vol->upcase_table[ch];
-    }
-
-    uint32_t dir_cluster = alloc_contiguous_clusters(vol, 1);
-    if (dir_cluster < 2) return -3;
-
-    static uint8_t zero_sec[4096];
-    memset(zero_sec, 0, sizeof(zero_sec));
-    uint64_t base_lba = cluster_to_lba(vol, dir_cluster);
-    for (uint32_t s = 0; s < vol->sectors_per_cluster; s++) {
-        if (disk.write(vol->drive, base_lba + s, zero_sec) != 0) {
-            free_cluster_run(vol, dir_cluster, 1);
-            return -3;
-        }
-    }
-
-    uint16_t name_hash = calc_name_hash(up_utf16, (uint8_t)leaf_len);
-    uint8_t name_entries = (uint8_t)((leaf_len + 14) / 15);
-    uint8_t total_slots = (uint8_t)(2 + name_entries);
-
-    static dir_slot bundle[19];
-    memset(bundle, 0, sizeof(bundle));
-
-    file_entry *f = (file_entry *)&bundle[0];
-    f->entry = 0x85;
-    f->secondary_count = (uint8_t)(total_slots - 1);
-    f->attribute = 0x0010;
-    f->created_tz_offset = encode_tz(480);
-    f->last_modified_tz = encode_tz(480);
-
-    stream_extension *ext = (stream_extension *)&bundle[1];
-    ext->entry = 0xC0;
-    ext->secondary_flags = 0x01;
-    ext->name_len = (uint8_t)leaf_len;
-    ext->name_hash = name_hash;
-    ext->valid_data_length = 0;
-    ext->first_cluster = dir_cluster;
-    ext->data_length = vol->bytes_per_cluster;
-
-    size_t char_idx = 0;
-    for (uint8_t e = 0; e < name_entries; e++) {
-        filename_entry *fn = (filename_entry *)&bundle[2 + e];
-        fn->entry = 0xC1;
-        for (uint8_t j = 0; j < 15 && char_idx < leaf_len; j++) {
-            fn->filename[j] = raw_utf16[char_idx++];
-        }
-    }
-
-    f->checksum = calc_entry_checksum(bundle, total_slots);
-
-    int rc = write_slot_bundle_to_dir(vol, parent_cl, parent_nofat, bundle, total_slots);
-    if (rc != 0) {
-        free_cluster_run(vol, dir_cluster, 1);
-        return rc;
-    }
-    return 0;
-}
-
-int chdir(exfat_vol *vol, const char *path) {
-    if (!vol || !path) return -1;
-
-    const char *p = path;
+    const char *p = abs_path;
     while (*p == '/') p++;
-    if (*p == '\0' && path[0] == '/') {
-        set_cwd(vol, vol->boot.first_cluster, false);
+
+    if (*p == '\0') {
+        memset(out_node, 0, sizeof(*out_node));
+        out_node->first_cluster = cur_cluster;
+        out_node->data_length = cur_len;
+        out_node->valid_data_length = cur_len;
+        out_node->attr = EXFAT_ATTR_DIRECTORY;
+        out_node->is_dir = true;
+        out_node->no_fat_chain = cur_no_fat;
         return 0;
     }
 
-    uint32_t parent_cl = 0;
-    bool parent_nofat = false;
-    const char *leaf = NULL;
-    size_t leaf_len = 0;
-    exfat_path_hit hit;
+    char component[EXFAT_MAX_NAME + 1];
 
-    if (walk_to_parent(vol, path, &parent_cl, &parent_nofat, &leaf, &leaf_len, &hit) != 0) {
-        return -1;
-    }
-    if (!hit.found || !hit.is_dir || hit.first_cluster < 2) {
-        return -1;
+    while (*p != '\0') {
+        size_t len = 0;
+        while (p[len] != '\0' && p[len] != '/') {
+            if (len >= EXFAT_MAX_NAME) return -1;
+            component[len] = p[len];
+            len++;
+        }
+        component[len] = '\0';
+        p += len;
+        while (*p == '/') p++;
+
+        exfat_node_t next_node;
+        if (exfat_find_in_dir(vol, cur_cluster, cur_len, cur_no_fat,
+                              component, &next_node) != 0) {
+            return -1;
+        }
+
+        if (*p != '\0' && !next_node.is_dir) {
+            return -1;
+        }
+
+        *out_node = next_node;
+        cur_cluster = next_node.first_cluster;
+        cur_len = next_node.data_length;
+        cur_no_fat = next_node.no_fat_chain;
     }
 
-    set_cwd(vol, hit.first_cluster, hit.no_fat_chain);
     return 0;
+}
+
+static int exfat_split_parent_abs(const exfat_vol *vol, const char *abs_path,
+                                  exfat_node_t *parent_out, char *leaf_out) {
+    if (!vol || !abs_path || !parent_out || !leaf_out || abs_path[0] != '/') return -1;
+
+    const char *last_slash = exfat_find_last_slash(abs_path);
+    if (!last_slash) return -1;
+
+    if (last_slash == abs_path) {
+        size_t leaf_len = strlen(last_slash + 1);
+        if (leaf_len == 0 || leaf_len > EXFAT_MAX_NAME) return -1;
+        strcpy(leaf_out, last_slash + 1);
+        memset(parent_out, 0, sizeof(*parent_out));
+        parent_out->first_cluster = g_exfat_root_cluster;
+        parent_out->data_length = g_exfat_root_len;
+        parent_out->valid_data_length = g_exfat_root_len;
+        parent_out->attr = EXFAT_ATTR_DIRECTORY;
+        parent_out->is_dir = true;
+        parent_out->no_fat_chain = g_exfat_root_no_fat;
+        return 0;
+    }
+
+    size_t parent_len = (size_t)(last_slash - abs_path);
+    size_t leaf_len = strlen(last_slash + 1);
+    if (parent_len == 0 || parent_len >= EXFAT_MAX_PATH) return -1;
+    if (leaf_len == 0 || leaf_len > EXFAT_MAX_NAME) return -1;
+
+    char parent_path[EXFAT_MAX_PATH];
+    memcpy(parent_path, abs_path, parent_len);
+    parent_path[parent_len] = '\0';
+
+    if (exfat_lookup_abs(vol, parent_path, parent_out) != 0 || !parent_out->is_dir) {
+        return -1;
+    }
+
+    strcpy(leaf_out, last_slash + 1);
+    return 0;
+}
+
+static int exfat_update_stream_meta(const exfat_vol *vol, exfat_node_t *node) {
+    dir_slot set_buf[EXFAT_MAX_SET_ENTRIES];
+    if (node->entry_count == 0 || node->entry_count > EXFAT_MAX_SET_ENTRIES) return -1;
+
+    uint32_t bytes = node->entry_count * EXFAT_ENTRY_SIZE;
+    if (exfat_chain_read(vol, node->dir_first_cluster, node->dir_data_length,
+                         node->dir_no_fat_chain, node->entry_offset, set_buf, bytes) != (int)bytes) {
+        return -2;
+    }
+
+    file_entry *f = (file_entry *)&set_buf[0];
+    stream_extension *se = (stream_extension *)&set_buf[1];
+
+    if (node->no_fat_chain) {
+        se->secondary_flags |= EXFAT_STREAM_NO_FAT;
+    } else {
+        se->secondary_flags &= (uint8_t)~EXFAT_STREAM_NO_FAT;
+    }
+    exfat_write_u64_le((uint8_t *)&se->valid_data_length, node->valid_data_length);
+    exfat_write_u32_le((uint8_t *)&se->first_cluster, node->first_cluster);
+    exfat_write_u64_le((uint8_t *)&se->data_length, node->data_length);
+
+    uint16_t csum = exfat_checksum_entries(set_buf, node->entry_count);
+    exfat_write_u16_le((uint8_t *)&f->checksum, csum);
+
+    if (exfat_chain_write(vol, node->dir_first_cluster, node->dir_data_length,
+                          node->dir_no_fat_chain, node->entry_offset, set_buf, bytes) != (int)bytes) {
+        return -3;
+    }
+
+    return 0;
+}
+
+static int exfat_materialize_chain(exfat_vol *vol, uint32_t first_cluster, uint64_t cluster_count) {
+    if (!exfat_valid_cluster(vol, first_cluster) || cluster_count == 0) return -1;
+    for (uint64_t i = 0; i < cluster_count; i++) {
+        uint32_t val = (i + 1 < cluster_count)
+            ? (first_cluster + (uint32_t)i + 1)
+            : EXFAT_FAT_END_OF_CHAIN;
+        if (exfat_fat_set(vol, first_cluster + (uint32_t)i, val) != 0) {
+            return -2;
+        }
+    }
+    return 0;
+}
+
+static int exfat_grow_dir(exfat_vol *vol, exfat_node_t *dir_node) {
+    if (!vol || !dir_node || !dir_node->is_dir || !vol->bytes_per_cluster) return -1;
+
+    uint64_t old_clusters = (dir_node->data_length + vol->bytes_per_cluster - 1) / vol->bytes_per_cluster;
+    uint32_t new_c = 0;
+    bool contig = false;
+
+    if (exfat_alloc_clusters(vol, 1, &new_c, &contig) != 0) return -2;
+    if (exfat_zero_cluster(vol, new_c) != 0) {
+        exfat_free_clusters(vol, new_c, vol->bytes_per_cluster, contig);
+        return -3;
+    }
+
+    if (dir_node->data_length == 0 || !exfat_valid_cluster(vol, dir_node->first_cluster)) {
+        dir_node->first_cluster = new_c;
+        dir_node->no_fat_chain = contig;
+    } else if (dir_node->no_fat_chain && contig &&
+               (uint64_t)dir_node->first_cluster + old_clusters == new_c) {
+        dir_node->no_fat_chain = true;
+    } else {
+        if (dir_node->no_fat_chain) {
+            if (exfat_materialize_chain(vol, dir_node->first_cluster, old_clusters) != 0) {
+                return -4;
+            }
+            dir_node->no_fat_chain = false;
+        }
+        uint32_t last = 0;
+        if (exfat_chain_cluster(vol, dir_node->first_cluster, dir_node->data_length,
+                                false, old_clusters - 1, &last) != 0) {
+            return -4;
+        }
+        if (exfat_fat_set(vol, last, new_c) != 0) return -4;
+    }
+
+    dir_node->data_length += vol->bytes_per_cluster;
+    dir_node->valid_data_length = dir_node->data_length;
+
+    if (dir_node->first_cluster == g_exfat_root_cluster && dir_node->entry_count == 0) {
+        g_exfat_root_len = dir_node->data_length;
+        g_exfat_root_no_fat = dir_node->no_fat_chain;
+        return 0;
+    }
+
+    return exfat_update_stream_meta(vol, dir_node);
+}
+
+static int exfat_find_or_alloc_slots(exfat_vol *vol, exfat_node_t *dir_node,
+                                   uint32_t needed_slots, uint32_t *out_offset) {
+    dir_slot slot;
+
+    for (;;) {
+        uint32_t offset = 0;
+        uint32_t run = 0;
+        uint32_t run_start = 0;
+
+        while ((uint64_t)offset + EXFAT_ENTRY_SIZE <= dir_node->data_length) {
+            if (exfat_chain_read(vol, dir_node->first_cluster, dir_node->data_length,
+                                 dir_node->no_fat_chain, offset, &slot, EXFAT_ENTRY_SIZE) !=
+                (int)EXFAT_ENTRY_SIZE) {
+                return -2;
+            }
+
+            if (slot.entry_type == ENTRY_EOD || (slot.entry_type & 0x80u) == 0) {
+                if (run == 0) run_start = offset;
+                run++;
+                if (run == needed_slots) {
+                    *out_offset = run_start;
+                    return 0;
+                }
+            } else {
+                run = 0;
+            }
+
+            offset += EXFAT_ENTRY_SIZE;
+        }
+
+        if (exfat_grow_dir(vol, dir_node) != 0) return -3;
+    }
+}
+
+static int exfat_create_entry_set(exfat_vol *vol, exfat_node_t *parent,
+                                  const char *name, uint16_t attr, uint32_t first_cluster,
+                                  uint64_t data_length, bool no_fat_chain) {
+    size_t name_len = strlen(name);
+    if (name_len == 0 || name_len > EXFAT_MAX_NAME) return -1;
+
+    uint16_t name_u16[EXFAT_MAX_NAME];
+    for (size_t i = 0; i < name_len; i++) {
+        name_u16[i] = (uint8_t)name[i];
+    }
+
+    uint32_t name_entries = (uint32_t)((name_len + 14u) / 15u);
+    uint32_t total_slots = 2u + name_entries;
+    uint32_t slot_offset = 0;
+
+    if (exfat_find_or_alloc_slots(vol, parent, total_slots, &slot_offset) != 0) {
+        return -2;
+    }
+
+    dir_slot set_buf[EXFAT_MAX_SET_ENTRIES];
+    memset(set_buf, 0, total_slots * EXFAT_ENTRY_SIZE);
+
+    file_entry *f = (file_entry *)&set_buf[0];
+    f->entry = ENTRY_FS_OR_DIR;
+    f->secondary_count = (uint8_t)(total_slots - 1u);
+    exfat_write_u16_le((uint8_t *)&f->attribute, attr);
+
+    stream_extension *se = (stream_extension *)&set_buf[1];
+    se->entry = ENTRY_EXTENSION;
+    se->secondary_flags = no_fat_chain ? EXFAT_STREAM_NO_FAT : 0u;
+    se->name_len = (uint8_t)name_len;
+    exfat_write_u16_le((uint8_t *)&se->name_hash,
+                       exfat_name_hash(vol, name_u16, (uint8_t)name_len));
+    exfat_write_u64_le((uint8_t *)&se->valid_data_length, data_length);
+    exfat_write_u32_le((uint8_t *)&se->first_cluster, first_cluster);
+    exfat_write_u64_le((uint8_t *)&se->data_length, data_length);
+
+    size_t idx = 0;
+    for (uint32_t e = 0; e < name_entries; e++) {
+        filename_entry *ne = (filename_entry *)&set_buf[2u + e];
+        ne->entry = ENTRY_FILENAME;
+        for (uint32_t k = 0; k < 15; k++) {
+            uint16_t ch = (idx < name_len) ? name_u16[idx++] : 0;
+            exfat_write_u16_le((uint8_t *)&ne->filename[k], ch);
+        }
+    }
+
+    exfat_write_u16_le((uint8_t *)&f->checksum,
+                       exfat_checksum_entries(set_buf, total_slots));
+
+    if (exfat_chain_write(vol, parent->first_cluster, parent->data_length,
+                          parent->no_fat_chain, slot_offset, set_buf,
+                          total_slots * EXFAT_ENTRY_SIZE) !=
+        (int)(total_slots * EXFAT_ENTRY_SIZE)) {
+        return -3;
+    }
+
+    return 0;
+}
+
+static int exfat_deactivate_entries(exfat_vol *vol, const exfat_node_t *node) {
+    dir_slot slot;
+    for (uint32_t i = 0; i < node->entry_count; i++) {
+        uint32_t off = node->entry_offset + i * EXFAT_ENTRY_SIZE;
+        if (exfat_chain_read(vol, node->dir_first_cluster, node->dir_data_length,
+                             node->dir_no_fat_chain, off, &slot, EXFAT_ENTRY_SIZE) !=
+            (int)EXFAT_ENTRY_SIZE) {
+            return -1;
+        }
+        slot.entry_type &= 0x7Fu;
+        if (exfat_chain_write(vol, node->dir_first_cluster, node->dir_data_length,
+                              node->dir_no_fat_chain, off, &slot, EXFAT_ENTRY_SIZE) !=
+            (int)EXFAT_ENTRY_SIZE) {
+            return -2;
+        }
+    }
+    return 0;
+}
+
+static int exfat_nonempty_cb(const file *ent, void *ctx) {
+    (void)ent;
+    *(bool *)ctx = true;
+    return 1;
+}
+
+static int exfat_collect_cb(const file *ent, void *ctx) {
+    exfat_list_ctx_t *lctx = (exfat_list_ctx_t *)ctx;
+    if (lctx->count >= lctx->max_entries) {
+        lctx->status = 1;
+        return 1;
+    }
+    lctx->entries[lctx->count++] = *ent;
+    return 0;
+}
+
+static int exfat_write_at(exfat_vol *vol, const char *abs_path,
+                          uint64_t offset, const void *buffer, size_t count) {
+    if (!vol || !abs_path || (!buffer && count)) return -1;
+    if (!vol->bytes_per_cluster) return -1;
+
+    exfat_node_t node;
+    if (exfat_lookup_abs(vol, abs_path, &node) != 0) return -1;
+    if (node.is_dir) return -1;
+    if (count == 0) return 0;
+
+    uint64_t end_pos = offset + (uint64_t)count;
+    if (end_pos < offset) return -1;
+
+    uint64_t old_clusters = (node.data_length + vol->bytes_per_cluster - 1) / vol->bytes_per_cluster;
+    uint64_t new_clusters = (end_pos + vol->bytes_per_cluster - 1) / vol->bytes_per_cluster;
+
+    if (new_clusters > old_clusters) {
+        uint32_t needed = (uint32_t)(new_clusters - old_clusters);
+        uint32_t alloc_first = 0;
+        bool alloc_contig = false;
+
+        if (exfat_alloc_clusters(vol, needed, &alloc_first, &alloc_contig) != 0) return -2;
+
+        if (node.data_length == 0 || !exfat_valid_cluster(vol, node.first_cluster)) {
+            node.first_cluster = alloc_first;
+            node.no_fat_chain = alloc_contig;
+        } else if (node.no_fat_chain && alloc_contig &&
+                   (uint64_t)node.first_cluster + old_clusters == alloc_first) {
+            node.no_fat_chain = true;
+        } else {
+            if (node.no_fat_chain) {
+                if (exfat_materialize_chain(vol, node.first_cluster, old_clusters) != 0) {
+                    return -3;
+                }
+                node.no_fat_chain = false;
+            }
+
+            uint32_t last = 0;
+            if (exfat_chain_cluster(vol, node.first_cluster, node.data_length,
+                                    false, old_clusters - 1, &last) != 0) {
+                return -3;
+            }
+            if (exfat_fat_set(vol, last, alloc_first) != 0) return -3;
+        }
+
+        node.data_length = new_clusters * vol->bytes_per_cluster;
+    }
+
+    if (offset > node.valid_data_length) {
+        uint8_t zero_buf[EXFAT_MAX_SECTOR];
+        memset(zero_buf, 0, sizeof(zero_buf));
+        uint64_t gap_pos = node.valid_data_length;
+        while (gap_pos < offset) {
+            size_t step = vol->bytes_per_sector;
+            if (offset - gap_pos < step) step = (size_t)(offset - gap_pos);
+            if (exfat_chain_write(vol, node.first_cluster, node.data_length,
+                                  node.no_fat_chain, gap_pos, zero_buf, step) != (int)step) {
+                return -4;
+            }
+            gap_pos += step;
+        }
+    }
+
+    int written = exfat_chain_write(vol, node.first_cluster, node.data_length,
+                                    node.no_fat_chain, offset, buffer, count);
+    if (written < 0) return -5;
+
+    uint64_t new_valid = offset + (uint64_t)written;
+    if (new_valid > node.valid_data_length) {
+        node.valid_data_length = new_valid;
+    }
+
+    if (exfat_update_stream_meta(vol, &node) != 0) return -6;
+
+    return written;
+}
+
+static int mount_drive(exfat_vol *vol, uint64_t lba) {
+    if (!vol) {
+        sprintf("[exfat] mount failed: vol is NULL\n");
+        return -1;
+    }
+
+    vol->starting_lba = lba;
+
+    uint8_t boot_sec[EXFAT_MAX_SECTOR];
+    memset(boot_sec, 0, sizeof(boot_sec));
+    int rrc = disk.read(vol->drive, lba, boot_sec);
+    if (rrc != 0) {
+        sprintf("[exfat] disk.read failed: drive=%u lba=%llu rc=%d\n",
+                vol->drive, (unsigned long long)lba, rrc);
+        return -1;
+    }
+
+    memcpy(&vol->boot, boot_sec, sizeof(exfat_boot));
+
+    uint16_t sig = exfat_read_u16_le((const uint8_t *)&vol->boot.boot_sig);
+    if (sig != 0xAA55u) {
+        sprintf("[exfat] bad boot_sig: 0x%04x (bytes 510..511: %02x %02x) at lba=%llu\n",
+                sig, boot_sec[510], boot_sec[511], (unsigned long long)lba);
+        return -1;
+    }
+
+    uint8_t bps_shift = vol->boot.bytes_per_sector;
+    uint8_t spc_shift = vol->boot.sectors_per_cluster;
+
+    if (bps_shift < 9 || bps_shift > 12) {
+        sprintf("[exfat] invalid bytes_per_sector shift: %u\n", bps_shift);
+        return -1;
+    }
+    vol->bytes_per_sector = 1u << bps_shift;
+
+    if (spc_shift > 25u - bps_shift) {
+        sprintf("[exfat] invalid sectors_per_cluster shift: %u\n", spc_shift);
+        return -1;
+    }
+    vol->sectors_per_cluster = 1u << spc_shift;
+    vol->bytes_per_cluster = vol->bytes_per_sector * vol->sectors_per_cluster;
+
+    if (vol->boot.cluster_count == 0 || vol->boot.fat_length == 0) {
+        sprintf("[exfat] zero cluster_count=%u or fat_length=%u\n",
+                vol->boot.cluster_count, vol->boot.fat_length);
+        return -1;
+    }
+
+    g_exfat_root_cluster = exfat_read_u32_le((const uint8_t *)&vol->boot.first_cluster);
+    if (!exfat_valid_cluster(vol, g_exfat_root_cluster)) {
+        sprintf("[exfat] invalid root first_cluster=%u (cluster_count=%u)\n",
+                g_exfat_root_cluster, vol->boot.cluster_count);
+        return -1;
+    }
+
+    uint32_t first_fat_val = 0;
+    bool root_contig = false;
+    if (exfat_fat_get(vol, g_exfat_root_cluster, &first_fat_val) == 0 &&
+        first_fat_val == EXFAT_FAT_FREE) {
+        root_contig = true;
+    }
+
+    uint64_t clusters = 1;
+    if (root_contig) {
+        uint32_t c = g_exfat_root_cluster;
+        while ((uint64_t)c + 1 < (uint64_t)vol->boot.cluster_count + 2) {
+            bool alloc = false;
+            if (exfat_bitmap_get(vol, c + 1, &alloc) != 0) break;
+            if (!alloc) break;
+            uint32_t fval = 0;
+            if (exfat_fat_get(vol, c + 1, &fval) == 0 && fval != EXFAT_FAT_FREE) break;
+            c++;
+            clusters++;
+        }
+        g_exfat_root_no_fat = true;
+    } else {
+        uint32_t cur = g_exfat_root_cluster;
+        for (;;) {
+            uint32_t next = EXFAT_FAT_END_OF_CHAIN;
+            int rc = exfat_next_cluster(vol, cur, &next);
+            if (rc != 0) {
+                sprintf("[exfat] root chain walk failed at cluster=%u rc=%d\n", cur, rc);
+                return -2;
+            }
+            if (next == EXFAT_FAT_END_OF_CHAIN) break;
+            if (!exfat_valid_cluster(vol, next) || clusters >= vol->boot.cluster_count) {
+                sprintf("[exfat] root chain invalid next=%u\n", next);
+                return -2;
+            }
+            cur = next;
+            clusters++;
+        }
+        g_exfat_root_no_fat = false;
+    }
+
+    g_exfat_root_len = clusters * vol->bytes_per_cluster;
+
+    dir_slot slot;
+    uint32_t offset = 0;
+    bool found_bitmap = false;
+
+    while ((uint64_t)offset + EXFAT_ENTRY_SIZE <= g_exfat_root_len) {
+        if (exfat_chain_read(vol, g_exfat_root_cluster, g_exfat_root_len,
+                             g_exfat_root_no_fat, offset, &slot, EXFAT_ENTRY_SIZE) !=
+            (int)EXFAT_ENTRY_SIZE) {
+            sprintf("[exfat] root read failed at offset=%u\n", offset);
+            return -3;
+        }
+        if (slot.entry_type == ENTRY_EOD) break;
+        if (slot.entry_type == ENTRY_ALLOCATION) {
+            const bitmap_entry *be = (const bitmap_entry *)&slot;
+            vol->bitmap_first_cluster = exfat_read_u32_le((const uint8_t *)&be->first_cluster);
+            vol->bitmap_size = exfat_read_u64_le((const uint8_t *)&be->data_length);
+            found_bitmap = true;
+        } else if (slot.entry_type == ENTRY_UPCASE_TABLE) {
+            const upcase_entry *ue = (const upcase_entry *)&slot;
+            uint32_t uc_first = exfat_read_u32_le((const uint8_t *)&ue->first_cluster);
+            uint64_t uc_len = exfat_read_u64_le((const uint8_t *)&ue->data_length);
+            bool uc_no_fat = (ue->nothing1[0] & EXFAT_STREAM_NO_FAT) != 0;
+            if (exfat_valid_cluster(vol, uc_first) && uc_len > 0) {
+                size_t entries = (size_t)(uc_len / 2u);
+                if (entries > 65536u) entries = 65536u;
+                for (size_t i = 0; i < entries; i++) {
+                    uint8_t pair[2];
+                    if (exfat_chain_read(vol, uc_first, uc_len, uc_no_fat,
+                                         i * 2u, pair, 2u) == 2) {
+                        vol->upcase_table[i] = exfat_read_u16_le(pair);
+                    }
+                }
+            }
+        }
+        offset += EXFAT_ENTRY_SIZE;
+    }
+
+    if (!found_bitmap) {
+        sprintf("[exfat] bitmap entry not found in root (cluster=%u len=%llu)\n",
+                g_exfat_root_cluster, (unsigned long long)g_exfat_root_len);
+        return -4;
+    }
+
+    strcpy(g_exfat_cwd, "/");
+    return 0;
+}
+
+static int read(exfat_vol *vol, char *filename, void *out, size_t max) {
+    if (!vol || !filename || (!out && max)) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, filename, abs, sizeof(abs));
+
+    exfat_node_t node;
+    if (exfat_lookup_abs(vol, abs, &node) != 0) return -1;
+    if (node.is_dir) return -1;
+
+    return exfat_chain_read(vol, node.first_cluster, node.valid_data_length,
+                            node.no_fat_chain, 0, out, max);
+}
+
+static int write(exfat_vol *vol, const char *filename, const void *data, size_t len) {
+    if (!vol || !filename || (!data && len)) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, filename, abs, sizeof(abs));
+
+    exfat_node_t node;
+    if (exfat_lookup_abs(vol, abs, &node) != 0) {
+        exfat_node_t parent;
+        char leaf[EXFAT_MAX_NAME + 1];
+        if (exfat_split_parent_abs(vol, abs, &parent, leaf) != 0) return -1;
+        if (exfat_create_entry_set(vol, &parent, leaf, 0, 0, 0, true) != 0) return -1;
+    } else if (node.is_dir) {
+        return -1;
+    } else if (node.data_length > 0 && exfat_valid_cluster(vol, node.first_cluster)) {
+        if (exfat_free_clusters(vol, node.first_cluster,
+                                node.data_length, node.no_fat_chain) != 0) {
+            return -2;
+        }
+        node.first_cluster = 0;
+        node.data_length = 0;
+        node.valid_data_length = 0;
+        node.no_fat_chain = true;
+        if (exfat_update_stream_meta(vol, &node) != 0) return -2;
+    }
+
+    return exfat_write_at(vol, abs, 0, data, len);
+}
+
+static int create(exfat_vol *vol, const char *filename) {
+    if (!vol || !filename) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, filename, abs, sizeof(abs));
+
+    exfat_node_t parent;
+    char name[EXFAT_MAX_NAME + 1];
+    if (exfat_split_parent_abs(vol, abs, &parent, name) != 0) return -1;
+
+    exfat_node_t existing;
+    if (exfat_find_in_dir(vol, parent.first_cluster, parent.data_length,
+                          parent.no_fat_chain, name, &existing) == 0) {
+        return -1;
+    }
+
+    return exfat_create_entry_set(vol, &parent, name, 0, 0, 0, true);
+}
+
+static int mkdir(exfat_vol *vol, const char *path) {
+    if (!vol || !path) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, path, abs, sizeof(abs));
+
+    exfat_node_t parent;
+    char name[EXFAT_MAX_NAME + 1];
+    if (exfat_split_parent_abs(vol, abs, &parent, name) != 0) return -1;
+
+    exfat_node_t existing;
+    if (exfat_find_in_dir(vol, parent.first_cluster, parent.data_length,
+                          parent.no_fat_chain, name, &existing) == 0) {
+        return -1;
+    }
+
+    uint32_t dir_cluster = 0;
+    bool contig = false;
+    if (exfat_alloc_clusters(vol, 1, &dir_cluster, &contig) != 0) return -2;
+
+    if (exfat_zero_cluster(vol, dir_cluster) != 0) {
+        exfat_free_clusters(vol, dir_cluster, vol->bytes_per_cluster, contig);
+        return -3;
+    }
+
+    if (exfat_create_entry_set(vol, &parent, name, EXFAT_ATTR_DIRECTORY,
+                               dir_cluster, vol->bytes_per_cluster, contig) != 0) {
+        exfat_free_clusters(vol, dir_cluster, vol->bytes_per_cluster, contig);
+        return -4;
+    }
+
+    return 0;
+}
+
+static int chdir(exfat_vol *vol, const char *path) {
+    if (!vol || !path) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, path, abs, sizeof(abs));
+
+    exfat_node_t node;
+    if (exfat_lookup_abs(vol, abs, &node) != 0) return -1;
+    if (!node.is_dir) return -1;
+
+    strcpy(g_exfat_cwd, abs);
+    return 0;
+}
+
+static int list_dir(exfat_vol *vol, const char *dir_path,
+                    file *out_entries, size_t max_entries) {
+    if (!vol || !out_entries || max_entries == 0) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, dir_path, abs, sizeof(abs));
+
+    exfat_node_t dir;
+    if (exfat_lookup_abs(vol, abs, &dir) != 0) return -1;
+    if (!dir.is_dir) return -1;
+
+    exfat_list_ctx_t lctx;
+    lctx.entries = out_entries;
+    lctx.max_entries = max_entries;
+    lctx.count = 0;
+    lctx.status = 0;
+
+    int rc = exfat_scan_dir(vol, dir.first_cluster, dir.data_length,
+                            dir.no_fat_chain, NULL, NULL,
+                            exfat_collect_cb, &lctx);
+    if (rc < 0) return -2;
+    return (int)lctx.count;
+}
+
+static int delete(exfat_vol *vol, const char *filename) {
+    if (!vol || !filename) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, filename, abs, sizeof(abs));
+
+    exfat_node_t node;
+    if (exfat_lookup_abs(vol, abs, &node) != 0) return -1;
+
+    if (node.is_dir) {
+        if (node.entry_count == 0) return -1;
+
+        bool has_children = false;
+        int scan_rc = exfat_scan_dir(vol, node.first_cluster, node.data_length,
+                                     node.no_fat_chain, NULL, NULL,
+                                     exfat_nonempty_cb, &has_children);
+        if (scan_rc < 0) return -2;
+        if (has_children) return -3;
+    }
+
+    if (node.data_length > 0 && exfat_valid_cluster(vol, node.first_cluster)) {
+        if (exfat_free_clusters(vol, node.first_cluster,
+                                node.data_length, node.no_fat_chain) != 0) {
+            return -4;
+        }
+    }
+
+    return (exfat_deactivate_entries(vol, &node) == 0) ? 0 : -5;
+}
+
+static int append(exfat_vol *vol, const char *filename, const void *data, size_t len) {
+    if (!vol || !filename || (!data && len)) return -1;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, filename, abs, sizeof(abs));
+
+    exfat_node_t node;
+    if (exfat_lookup_abs(vol, abs, &node) != 0) {
+        exfat_node_t parent;
+        char leaf[EXFAT_MAX_NAME + 1];
+        if (exfat_split_parent_abs(vol, abs, &parent, leaf) != 0) return -1;
+        if (exfat_create_entry_set(vol, &parent, leaf, 0, 0, 0, true) != 0) return -1;
+        if (exfat_lookup_abs(vol, abs, &node) != 0) return -1;
+    } else if (node.is_dir) {
+        return -1;
+    }
+
+    return exfat_write_at(vol, abs, node.valid_data_length, data, len);
+}
+
+static bool exists(exfat_vol *vol, const char *filename) {
+    if (!vol || !filename) return false;
+
+    char abs[EXFAT_MAX_PATH];
+    exfat_resolve_path(vol, filename, abs, sizeof(abs));
+
+    exfat_node_t node;
+    return exfat_lookup_abs(vol, abs, &node) == 0;
 }
 
 const exfat_vtable exfat = {
