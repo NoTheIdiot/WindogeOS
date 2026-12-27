@@ -120,4 +120,12 @@ const fs_vtable fs = {
     .create = fs_create,
 };
 
-// power stuff
+// process
+void start_process(char* program, size_t size, int argc, char** argv) {
+    root_proc(PROC_RUN, program, size, argc, argv);
+}
+
+void exit(void) {
+    root_proc(PROC_EXIT);
+}
+

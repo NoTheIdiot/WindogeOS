@@ -18,4 +18,11 @@ typedef struct {
 
 extern const fs_vtable fs;
 
+typedef struct {
+    void (*start)(char* program, size_t size, int argc, char** argv);
+    void (*exit)(void);
+} proc_vtable;
+
+extern const proc_vtable proccess;
+
 #endif

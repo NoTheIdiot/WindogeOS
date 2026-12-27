@@ -129,12 +129,9 @@ void reboot(void) {
     }
 
     // wait till it reboots or timeouts
-    int timeout = 100000;
-    while (--timeout > 0) {
-        asm volatile ("pause");
-    }
-
+    sleep_ms(1000);
     // if it timeouts, loop forever.
+    printf("\033[91mError: Unable to reboot\033[0m");
     halt();
 }
 
