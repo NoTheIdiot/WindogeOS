@@ -41,11 +41,7 @@ __*Note*__: It's probably not a good idea to flash WindogeOS to your main machin
 WindogeOS can now support SATA and NVME. No USB MSC yet, so just flash it into a hard drive: `sudo dd if=/path/to/WindogeOS/windoge_os.img of=your_drive bs=4M status=progress conv=fsync`
 
 ## Contributing
-Thanks for contributing :)
+Thanks for contributing :D
 
 You can do anything but remind me if there are alot of or major 
 changes in your fork, thanks :D
-
-Thanks for contributing!
-Do anything as long it actually boots and does the thing changed well.
-Don't change anything too major unless it really needs to.
