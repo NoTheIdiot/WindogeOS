@@ -133,7 +133,7 @@ exfat_part_sectors = total_sectors - 34 - exfat_part_start
 exfat_part_end = exfat_part_start + exfat_part_sectors - 1
 exfat_part_offset = exfat_part_start * 512
 
-qemu_machine = ["-M", "q35"]
+qemu_machine = ["-M", "q35,pcspk-audiodev=snd0"]
 qemu_cpu = []
 qemu_devices = [
     "-device", "qemu-xhci",
@@ -141,12 +141,14 @@ qemu_devices = [
     "-device", "usb-mouse",
 ]
 qemu_extra = [
+    "-audiodev", "sdl,id=snd0",
     "-m", "6M",
     "-serial", "stdio",
     "-d", "cpu_reset,guest_errors",
     "-D", "qemu.log",
     "-no-reboot",
 ]
+
 qemu_flags = qemu_machine + qemu_cpu + qemu_devices + qemu_extra
 qemu_uefi_fw = [
     "-drive",

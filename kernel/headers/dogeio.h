@@ -1008,4 +1008,13 @@ typedef struct {
     void (*to_str)(const rtc_t *time, char *buf);
 } rtc_driver_t;
 
+// pc speaker;
+typedef struct {
+    void (*play)(uint32_t freq);
+    void (*stop)(void);
+    void (*beep)(uint32_t freq, uint32_t ms);
+} pcspk_driver_t;
+
+extern const pcspk_driver_t pcspk;
+
 #endif

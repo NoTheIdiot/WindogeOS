@@ -386,6 +386,7 @@ Booting WindogeOS, much wow.\n\
     fs.chdir("folder");
     fs.create("fish");
     fs.chdir("..");
+    pcspk.beep(500, 100);
 
     run("useless.elf", 262144, 0, NULL);
 
