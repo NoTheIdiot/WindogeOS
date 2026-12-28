@@ -844,10 +844,27 @@ def build_img(linker_script: Path, always_rebuild: bool = True):
     return img_path
 
 
-def run_code_check() -> int:
-    analyzer_cc = shutil.which(cc)
-    if not analyzer_cc:
-        sys.exit(f"error: {cc} not found in PATH")
+def resolve_clang_tidy() -> str | None:
+    found = shutil.which("clang-tidy")
+    if found:
+        return found
+    for candidate in (
+        "clang-tidy-20",
+        "clang-tidy-19",
+        "clang-tidy-18",
+        "clang-tidy-17",
+        "clang-tidy-16",
+    ):
+        resolved = shutil.which(candidate)
+        if resolved:
+            return resolved
+    return None
+
+
+def run_code_check(checks: str | None = None) -> int:
+    tidy_bin = resolve_clang_tidy()
+    if not tidy_bin:
+        sys.exit("error: clang-tidy not found in PATH")
 
     exclude_dirs = [
         obj_dir,
@@ -877,73 +894,75 @@ def run_code_check() -> int:
             targets.append((src, user_cflags))
 
     if not targets:
-        print("No C source files found for Clang Static Analyzer.")
+        print("No C source files found for clang-tidy.")
         Path("warn.txt").write_text("", encoding="utf-8")
         return 0
 
-    base_analyze_flags = [
-        "--analyze",
-        "-x", "c",
-        "-Xclang", "-analyzer-output=text",
+    tidy_flags = [
+        "--quiet",
+        "--warnings-as-errors=",
+        "--fix",
+    ]
+    if checks:
+        tidy_flags.append(f"--checks={checks}")
+
+    skip_flags = {"-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Ofast", "-g", "-pipe"}
+    extra_cc_flags = [
         "-Wno-unused-parameter",
         "-Wno-unused-variable",
         "-Wno-unused-function",
     ]
-    skip_flags = {"-Wall", "-Wextra", "-g", "-pipe", "-O2"}
 
     header_re = re.compile(r"^.+?:\d+(?::\d+)?:\s+(error|warning|note):\s+.+$")
     dumps: list[tuple[str, str]] = []
     seen_dumps: set[tuple[str, str]] = set()
 
-    print(f"Running Clang Static Analyzer across {len(targets)} C file(s):")
-    with tempfile.TemporaryDirectory(prefix="windoge_clang_sa_") as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        for idx, (src, group_flags) in enumerate(targets):
-            filtered = [f for f in group_flags if f not in skip_flags]
-            plist_out = tmp_path / f"report_{idx}.plist"
-            cmd = [
-                analyzer_cc,
-                *filtered,
-                *base_analyze_flags,
-                "-o",
-                str(plist_out),
-                str(src),
-            ]
-            print(f"+ {' '.join(cmd)}")
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            combined = f"{proc.stdout}\n{proc.stderr}"
+    print(f"Running clang-tidy across {len(targets)} C file(s):")
+    for src, group_flags in targets:
+        filtered = [f for f in group_flags if f not in skip_flags]
+        cmd = [
+            tidy_bin,
+            *tidy_flags,
+            str(src),
+            "--",
+            *filtered,
+            *extra_cc_flags,
+        ]
+        print(f"+ {' '.join(cmd)}")
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        combined = f"{proc.stdout}\n{proc.stderr}"
 
-            current_sev: str | None = None
-            current_lines: list[str] = []
+        current_sev: str | None = None
+        current_lines: list[str] = []
 
-            def flush_block():
-                nonlocal current_sev, current_lines
-                if current_sev in ("error", "warning") and current_lines:
-                    dump_text = "\n".join(current_lines).strip()
-                    item = (current_sev, dump_text)
-                    if dump_text and item not in seen_dumps:
-                        seen_dumps.add(item)
-                        dumps.append(item)
-                current_sev = None
-                current_lines = []
+        def flush_block():
+            nonlocal current_sev, current_lines
+            if current_sev in ("error", "warning") and current_lines:
+                dump_text = "\n".join(current_lines).strip()
+                item = (current_sev, dump_text)
+                if dump_text and item not in seen_dumps:
+                    seen_dumps.add(item)
+                    dumps.append(item)
+            current_sev = None
+            current_lines = []
 
-            for raw_line in combined.splitlines():
-                line = raw_line.rstrip()
-                m = header_re.match(line.strip())
-                if m:
-                    sev = m.group(1)
-                    if sev in ("error", "warning"):
-                        flush_block()
-                        current_sev = sev
-                        current_lines = [line]
-                        continue
-                    if sev == "note" and current_sev is not None:
-                        current_lines.append(line)
-                        continue
-                if current_sev is not None:
+        for raw_line in combined.splitlines():
+            line = raw_line.rstrip()
+            m = header_re.match(line.strip())
+            if m:
+                sev = m.group(1)
+                if sev in ("error", "warning"):
+                    flush_block()
+                    current_sev = sev
+                    current_lines = [line]
+                    continue
+                if sev == "note" and current_sev is not None:
                     current_lines.append(line)
+                    continue
+            if current_sev is not None:
+                current_lines.append(line)
 
-            flush_block()
+        flush_block()
 
     formatted_dumps = [
         f"severity: {sev.upper()}\n{dump_text}\n"
@@ -1006,6 +1025,11 @@ def main():
         choices=["img", "kernel", "user", "run", "run-uefi", "clean", "distclean", "check"],
     )
     parser.add_argument(
+        "--checks",
+        default=None,
+        help="Optional clang-tidy checks override for the 'check' target",
+    )
+    parser.add_argument(
         "--linker",
         default=None,
         help="Path or filename inside linkers/ for the linker script (default: linkers/linker.ld)",
@@ -1066,7 +1090,11 @@ def main():
         case "distclean":
             clean(dist=True)
         case "check":
-            sys.exit(run_code_check())
+            sys.exit(run_code_check(checks=args.checks))
+
+
+if __name__ == "__main__":
+    main()
 
 
 if __name__ == "__main__":

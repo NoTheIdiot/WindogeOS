@@ -36,6 +36,8 @@ enum {
 
 enum {
     UTIL_SLEEPMS = 1,
+    UTIL_SHUTDOWN = 2,
+    UTIL_REBOOT = 3,
 };
 
 static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
@@ -216,6 +218,16 @@ static inline uint64_t root_util(uint32_t opcode, ...) {
             ret = syscall_2(UTIL, UTIL_SLEEPMS, ms);
             break;
         }
+
+        case UTIL_SHUTDOWN: {
+            ret = syscall_1(UTIL, UTIL_SHUTDOWN);
+            break;
+        }
+
+        case UTIL_REBOOT: {
+            ret = syscall_1(UTIL, UTIL_REBOOT);
+            break;
+        }
     }
     va_end(args);
     return ret;
@@ -246,6 +258,12 @@ static inline uint64_t root_fs(uint32_t opcode, ...) {
         case FS_CREATE: {
             char* filename = va_arg(args, char*);
             ret = syscall_2(FS, FS_CREATE, (uint64_t)filename);
+            break;
+        }
+
+        case FS_DELETE: {
+            char* filename = va_arg(args, char*);
+            ret = syscall_2(FS, FS_DELETE, (uint64_t)filename);
             break;
         }
 

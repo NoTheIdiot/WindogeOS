@@ -159,6 +159,20 @@ static inline uint64_t syscall_fs(syscall_regs_t* regs) {
             return ret;
         }
 
+        case FS_DELETE: {
+            char* filename_addr = (char*)regs->rsi;
+            char filename[256];
+
+            if (!copy_str_from_user(filename, filename_addr, sizeof(filename))) {
+                sprintf("\033[91m[sc:fs.create] bad filename ptr: rsi=%p max=%zu\033[0m\n",
+                        (const void*)filename_addr, sizeof(filename));
+                return (uint64_t)-3;
+            }
+
+            int ret = fs.delete(filename);
+            return ret;
+        }
+
         default: {
             sprintf("\033[93m[sc:fs] unknown op=%u (rdi=%llu)\033[0m\n",
                     op, (unsigned long long)regs->rdi);

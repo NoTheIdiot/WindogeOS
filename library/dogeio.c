@@ -114,10 +114,15 @@ int fs_create(char* filename) {
     return (int)root_fs(FS_CREATE, filename);
 }
 
+int fs_delete(char* filename) {
+    return (int)root_fs(FS_DELETE, filename);
+}
+
 const fs_vtable fs = {
     .read = fs_read,
     .write = fs_write,
     .create = fs_create,
+    .delete = fs_delete,
 };
 
 // process
@@ -128,3 +133,8 @@ void start_process(char* program, size_t size, int argc, char** argv) {
 void exit(void) {
     root_proc(PROC_EXIT);
 }
+
+const proc_vtable proccess = {
+    .start = start_process,
+    .exit = exit,
+};

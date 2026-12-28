@@ -14,6 +14,7 @@ typedef struct {
     int (*read)(char* filename, char* buffer, size_t size);
     int (*write)(char* filename, char* buffer, size_t size);
     int (*create)(char* filename);
+    int (*delete)(char*filename);
 } fs_vtable;
 
 extern const fs_vtable fs;

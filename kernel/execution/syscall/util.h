@@ -16,6 +16,16 @@ static inline uint64_t syscall_util(syscall_regs_t* regs) {
             return 0;
         }
 
+        case UTIL_REBOOT: {
+            acpi.reboot();
+            return 0;
+        }
+
+        case UTIL_SHUTDOWN: {
+            acpi.shutdown();
+            return 0;
+        }
+
         default: {
             return -1;
         }
