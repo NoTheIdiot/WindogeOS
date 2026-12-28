@@ -101,7 +101,7 @@ static acpi_fadt_t *find_fadt(void) {
     acpi_rsdp_t *rsdp = find_rsdp();
     if (rsdp != NULL) {
         acpi_sdt_t *rsdt = (acpi_sdt_t *)(hhdm_offset + rsdp->rsdt_addr);
-        int entries = (rsdt->length - sizeof(acpi_sdt_t)) / 4;
+        int entries = (int)(rsdt->length - sizeof(acpi_sdt_t)) / 4;
         uint32_t *ptrs = (uint32_t *)((uintptr_t)rsdt + sizeof(acpi_sdt_t));
 
         for (int i = 0; i < entries; i++) {

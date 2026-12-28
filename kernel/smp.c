@@ -143,7 +143,8 @@ static inline uint32_t lapic_read(uint32_t reg) {
     if (!base) {
         return 0;
     }
-    return *(volatile uint32_t *)(base + reg);
+    volatile uint32_t *addr = (volatile uint32_t *)(uintptr_t)(base + reg);
+    return *addr;
 }
 
 static inline void lapic_write(uint32_t reg, uint32_t val) {
@@ -151,7 +152,8 @@ static inline void lapic_write(uint32_t reg, uint32_t val) {
     if (!base) {
         return;
     }
-    *(volatile uint32_t *)(base + reg) = val;
+    volatile uint32_t *addr = (volatile uint32_t *)(uintptr_t)(base + reg);
+    *addr = val;
 }
 
 static uint32_t read_current_lapic_id(void) {

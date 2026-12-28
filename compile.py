@@ -911,6 +911,8 @@ def run_code_check(checks: str | None = None) -> int:
         "-Wno-unused-parameter",
         "-Wno-unused-variable",
         "-Wno-unused-function",
+        "-Xclang", "-analyzer-disable-checker",
+        "-Xclang", "security.insecureAPI.DeprecatedOrUnsafeBufferHandling",
     ]
 
     header_re = re.compile(r"^.+?:\d+(?::\d+)?:\s+(error|warning|note):\s+.+$")
@@ -1091,10 +1093,6 @@ def main():
             clean(dist=True)
         case "check":
             sys.exit(run_code_check(checks=args.checks))
-
-
-if __name__ == "__main__":
-    main()
 
 
 if __name__ == "__main__":

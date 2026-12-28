@@ -6,7 +6,7 @@ void clear(void) {
     printf("\033[2J\033[H");
 }
 
-void _start(void) {
+void start(void) {
     char new[64];
     printf("Useless shell\n");
 

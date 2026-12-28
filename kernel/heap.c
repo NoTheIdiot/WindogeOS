@@ -18,8 +18,13 @@ typedef struct heap_block {
 static heap_block_t* heap_head = NULL;
 
 static heap_block_t* heap_expand(size_t min_bytes) {
+    if (min_bytes > SIZE_MAX - sizeof(heap_block_t) - 15ULL - (PAGE_SIZE - 1ULL)) {
+        return NULL;
+    }
+
     size_t total_needed = ALIGN16(min_bytes + sizeof(heap_block_t));
-    size_t pages = (total_needed + PAGE_SIZE - 1) / PAGE_SIZE;
+    size_t pages = (total_needed + PAGE_SIZE - 1ULL) / PAGE_SIZE;
+    if (pages == 0) return NULL;
 
     uint8_t* region = NULL;
     for (size_t i = 0; i < pages; i++) {
@@ -27,13 +32,19 @@ static heap_block_t* heap_expand(size_t min_bytes) {
         if (!frame) return NULL;
 
         uint8_t* virt = (uint8_t*)phys_to_virt(frame);
+        if (!virt) return NULL;
         if (i == 0) {
             region = virt;
         }
     }
 
+    if (!region) return NULL;
+
+    size_t total_bytes = pages * PAGE_SIZE;
+    if (total_bytes <= sizeof(heap_block_t)) return NULL;
+
     heap_block_t* block = (heap_block_t*)region;
-    block->size = (pages * PAGE_SIZE) - sizeof(heap_block_t);
+    block->size = total_bytes - sizeof(heap_block_t);
     block->is_free = true;
     block->next = NULL;
     block->prev = NULL;
