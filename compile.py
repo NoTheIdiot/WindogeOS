@@ -486,6 +486,49 @@ def build_user_programs(always_rebuild: bool = True) -> list[Path]:
     return built_bins
 
 
+def _collect_os_injections(user_bins: list[Path]) -> list[tuple[Path, str]]:
+    injections: list[tuple[Path, str]] = []
+    seen_dests: set[str] = set()
+
+    def push(src: Path, dest: str):
+        norm = "/" + dest.strip("/")
+        if norm in seen_dests or not src.is_file():
+            return
+        seen_dests.add(norm)
+        injections.append((src, norm))
+
+    if user_dir.exists():
+        skip_dirs = {
+            user_bin_dir.resolve(),
+            user_obj_dir.resolve(),
+            (user_dir / "system").resolve(),
+        }
+        for p in sorted(user_dir.rglob("*")):
+            if not p.is_file():
+                continue
+            rp = p.resolve()
+            if any(ex == rp or ex in rp.parents for ex in skip_dirs):
+                continue
+            rel = p.relative_to(user_dir).as_posix()
+            push(p, f"/programs/{rel}")
+
+        sys_dir = user_dir / "system"
+        if sys_dir.exists():
+            for p in sorted(sys_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel = p.relative_to(sys_dir).as_posix()
+                push(p, f"/system/{rel}")
+
+    for b in user_bins:
+        if b.parent == user_bin_dir and b.stem == "system":
+            push(b, f"/system/{b.name}")
+        else:
+            push(b, f"/programs/{b.name}")
+
+    return injections
+
+
 def _exfat_name_hash(name: str) -> int:
     up = name.upper().encode("utf-16-le")
     h = 0
@@ -505,8 +548,8 @@ def _exfat_entry_checksum(entries_bytes: bytes) -> int:
     return checksum
 
 
-def copy_files_with_tools(exfat_img: Path, files: list[Path]) -> bool:
-    if not files:
+def copy_files_with_tools(exfat_img: Path, injections: list[tuple[Path, str]]) -> bool:
+    if not injections:
         return True
 
     if os.geteuid() != 0 or shutil.which("mount") is None:
@@ -518,8 +561,10 @@ def copy_files_with_tools(exfat_img: Path, files: list[Path]) -> bool:
         try:
             run(["mount", "-t", "exfat", "-o", "loop", str(exfat_img), str(mnt)])
             mounted = True
-            for f in files:
-                shutil.copy2(f, mnt / f.name)
+            for src_f, dest_os_path in injections:
+                dst_f = mnt / dest_os_path.lstrip("/")
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_f, dst_f)
             run(["sync"])
             return True
         except subprocess.CalledProcessError:
@@ -529,11 +574,11 @@ def copy_files_with_tools(exfat_img: Path, files: list[Path]) -> bool:
                 subprocess.run(["umount", str(mnt)], check=False)
 
 
-def inject_files_into_exfat(exfat_img: Path, files: list[Path]):
-    if not files:
+def inject_files_into_exfat(exfat_img: Path, injections: list[tuple[Path, str]]):
+    if not injections:
         return
 
-    if copy_files_with_tools(exfat_img, files):
+    if copy_files_with_tools(exfat_img, injections):
         return
 
     data = bytearray(exfat_img.read_bytes())
@@ -546,21 +591,39 @@ def inject_files_into_exfat(exfat_img: Path, files: list[Path]):
     fat_offset = struct.unpack_from("<I", data, 80)[0] * bytes_per_sector
     cluster_heap_offset = struct.unpack_from("<I", data, 88)[0] * bytes_per_sector
     root_cluster = struct.unpack_from("<I", data, 96)[0]
+    max_clusters = ((len(data) - cluster_heap_offset) // cluster_size) + 2
 
     def cluster_to_offset(c: int) -> int:
         return cluster_heap_offset + (c - 2) * cluster_size
 
+    def read_fat(c: int) -> int:
+        return struct.unpack_from("<I", data, fat_offset + c * 4)[0]
+
     def write_fat(c: int, val: int):
         struct.pack_into("<I", data, fat_offset + c * 4, val)
 
-    root_off = cluster_to_offset(root_cluster)
+    def chain_of(start_c: int) -> list[int]:
+        chain, seen, curr = [], set(), start_c
+        while 2 <= curr < max_clusters and curr not in seen:
+            seen.add(curr)
+            chain.append(curr)
+            nxt = read_fat(curr)
+            if nxt < 2 or nxt >= 0xFFFFFFF8:
+                break
+            curr = nxt
+        return chain
+
     bitmap_cluster = None
-    for off in range(root_off, root_off + cluster_size, 32):
-        etype = data[off]
-        if etype == 0x00:
-            break
-        if etype == 0x81:
-            bitmap_cluster = struct.unpack_from("<I", data, off + 20)[0]
+    for c in chain_of(root_cluster):
+        coff = cluster_to_offset(c)
+        for off in range(coff, coff + cluster_size, 32):
+            etype = data[off]
+            if etype == 0x00:
+                break
+            if etype == 0x81:
+                bitmap_cluster = struct.unpack_from("<I", data, off + 20)[0]
+                break
+        if bitmap_cluster is not None:
             break
 
     if bitmap_cluster is None:
@@ -568,84 +631,146 @@ def inject_files_into_exfat(exfat_img: Path, files: list[Path]):
 
     bitmap_off = cluster_to_offset(bitmap_cluster)
 
-    def alloc_cluster() -> int:
+    def alloc_cluster(zero_fill: bool = True) -> int:
         c = 2
-        while True:
+        while c < max_clusters:
             byte_idx = (c - 2) // 8
             bit_idx = (c - 2) % 8
-            if bitmap_off + byte_idx >= cluster_heap_offset + ((len(data) - cluster_heap_offset) // cluster_size) * cluster_size:
-                break
             if not (data[bitmap_off + byte_idx] & (1 << bit_idx)):
                 data[bitmap_off + byte_idx] |= (1 << bit_idx)
                 write_fat(c, 0xFFFFFFFF)
+                if zero_fill:
+                    coff = cluster_to_offset(c)
+                    data[coff : coff + cluster_size] = b"\x00" * cluster_size
                 return c
             c += 1
         sys.exit("error: exFAT volume out of free clusters")
 
-    root_slots = bytearray(data[root_off : root_off + cluster_size])
-    free_idx = 0
-    while free_idx < len(root_slots) and root_slots[free_idx] != 0x00:
-        free_idx += 32
+    def find_in_dir(dir_c: int, target_name: str) -> tuple[int, bool] | None:
+        target_up = target_name.upper()
+        for c in chain_of(dir_c):
+            coff = cluster_to_offset(c)
+            off = coff
+            while off < coff + cluster_size:
+                etype = data[off]
+                if etype == 0x00:
+                    return None
+                if etype == 0x85:
+                    sec_cnt = data[off + 1]
+                    attr = struct.unpack_from("<H", data, off + 4)[0]
+                    is_dir = bool(attr & 0x0010)
+                    chars: list[str] = []
+                    first_c: int | None = None
+                    for s in range(1, sec_cnt + 1):
+                        so = off + s * 32
+                        if so + 32 > coff + cluster_size:
+                            break
+                        if data[so] == 0xC0:
+                            first_c = struct.unpack_from("<I", data, so + 20)[0]
+                        elif data[so] == 0xC1:
+                            for j in range(2, 32, 2):
+                                ch = struct.unpack_from("<H", data, so + j)[0]
+                                if ch == 0:
+                                    break
+                                chars.append(chr(ch))
+                    if "".join(chars).upper() == target_up and first_c is not None:
+                        return first_c, is_dir
+                    off += (1 + sec_cnt) * 32
+                    continue
+                off += 32
+        return None
 
-    for f in files:
-        name = f.name
+    def make_entry_set(name: str, attr: int, first_c: int, size_bytes: int) -> bytearray:
         if len(name) > 255:
             sys.exit(f"error: filename too long for exFAT: {name}")
-        raw = f.read_bytes()
+        name_chunks = max(1, (len(name) + 14) // 15)
+        secondary_count = 1 + name_chunks
+        set_bytes = bytearray((1 + secondary_count) * 32)
+
+        set_bytes[0] = 0x85
+        set_bytes[1] = secondary_count
+        struct.pack_into("<H", set_bytes, 4, attr)
+
+        set_bytes[32] = 0xC0
+        set_bytes[33] = 0x01
+        set_bytes[35] = len(name)
+        struct.pack_into("<H", set_bytes, 36, _exfat_name_hash(name))
+        struct.pack_into("<Q", set_bytes, 40, size_bytes)
+        struct.pack_into("<I", set_bytes, 52, first_c)
+        struct.pack_into("<Q", set_bytes, 56, size_bytes)
+
+        for n_i in range(name_chunks):
+            base = (2 + n_i) * 32
+            set_bytes[base] = 0xC1
+            part = name[n_i * 15 : (n_i + 1) * 15].encode("utf-16-le")
+            set_bytes[base + 2 : base + 2 + len(part)] = part
+
+        struct.pack_into("<H", set_bytes, 2, _exfat_entry_checksum(set_bytes))
+        return set_bytes
+
+    def append_dir_entries(dir_c: int, entry_set: bytearray):
+        for c in chain_of(dir_c):
+            coff = cluster_to_offset(c)
+            off = coff
+            while off + len(entry_set) <= coff + cluster_size:
+                etype = data[off]
+                if etype == 0x00 or (etype & 0x80) == 0:
+                    fits = all(
+                        data[p] == 0x00 or (data[p] & 0x80) == 0
+                        for p in range(off, off + len(entry_set), 32)
+                    )
+                    if fits:
+                        data[off : off + len(entry_set)] = entry_set
+                        if off + len(entry_set) + 32 <= coff + cluster_size and data[off + len(entry_set)] == 0x00:
+                            data[off + len(entry_set) : off + len(entry_set) + 32] = b"\x00" * 32
+                        return
+                off += 32
+
+        last_c = chain_of(dir_c)[-1]
+        new_c = alloc_cluster(zero_fill=True)
+        write_fat(last_c, new_c)
+        coff = cluster_to_offset(new_c)
+        data[coff : coff + len(entry_set)] = entry_set
+
+    def ensure_dir(parent_c: int, name: str) -> int:
+        found = find_in_dir(parent_c, name)
+        if found is not None:
+            c, is_dir = found
+            if not is_dir:
+                sys.exit(f"error: exFAT path component '{name}' exists as a file")
+            return c
+        c = alloc_cluster(zero_fill=True)
+        append_dir_entries(parent_c, make_entry_set(name, 0x0010, c, cluster_size))
+        return c
+
+    def ensure_path(parts: list[str]) -> int:
+        curr = root_cluster
+        for part in parts:
+            if part:
+                curr = ensure_dir(curr, part)
+        return curr
+
+    for src_f, dest_os_path in injections:
+        parts = [p for p in dest_os_path.strip("/").split("/") if p]
+        if not parts:
+            continue
+        parent_c = ensure_path(parts[:-1])
+        name = parts[-1]
+        if find_in_dir(parent_c, name) is not None:
+            continue
+        raw = src_f.read_bytes()
         clusters_needed = max(1, (len(raw) + cluster_size - 1) // cluster_size)
-        allocated = []
-        for _ in range(clusters_needed):
-            allocated.append(alloc_cluster())
+        allocated = [alloc_cluster(zero_fill=False) for _ in range(clusters_needed)]
         for i in range(len(allocated) - 1):
             write_fat(allocated[i], allocated[i + 1])
-
         for idx, c in enumerate(allocated):
-            start = idx * cluster_size
-            chunk = raw[start : start + cluster_size]
+            chunk = raw[idx * cluster_size : (idx + 1) * cluster_size]
             coff = cluster_to_offset(c)
             data[coff : coff + len(chunk)] = chunk
             if len(chunk) < cluster_size:
                 data[coff + len(chunk) : coff + cluster_size] = b"\x00" * (cluster_size - len(chunk))
+        append_dir_entries(parent_c, make_entry_set(name, 0x0020, allocated[0], len(raw)))
 
-        name_chunks = (len(name) + 14) // 15
-        secondary_count = 1 + name_chunks
-        set_bytes = bytearray()
-
-        file_entry = bytearray(32)
-        file_entry[0] = 0x85
-        file_entry[1] = secondary_count
-        struct.pack_into("<H", file_entry, 4, 0x0020)
-
-        stream_entry = bytearray(32)
-        stream_entry[0] = 0xC0
-        stream_entry[1] = 0x01
-        stream_entry[3] = len(name)
-        struct.pack_into("<H", stream_entry, 4, _exfat_name_hash(name))
-        struct.pack_into("<Q", stream_entry, 8, len(raw))
-        struct.pack_into("<I", stream_entry, 20, allocated[0])
-        struct.pack_into("<Q", stream_entry, 24, len(raw))
-
-        name_entries = bytearray()
-        for n_i in range(name_chunks):
-            ne = bytearray(32)
-            ne[0] = 0xC1
-            part = name[n_i * 15 : (n_i + 1) * 15].encode("utf-16-le")
-            ne[2 : 2 + len(part)] = part
-            name_entries.extend(ne)
-
-        set_bytes.extend(file_entry + stream_entry + name_entries)
-        csum = _exfat_entry_checksum(set_bytes)
-        struct.pack_into("<H", set_bytes, 2, csum)
-
-        needed = len(set_bytes) + 32
-        if free_idx + needed > len(root_slots):
-            sys.exit("error: root directory full in exFAT image")
-
-        root_slots[free_idx : free_idx + len(set_bytes)] = set_bytes
-        free_idx += len(set_bytes)
-        root_slots[free_idx : free_idx + 32] = b"\x00" * 32
-
-    data[root_off : root_off + cluster_size] = root_slots
     exfat_img.write_bytes(data)
 
 
@@ -707,7 +832,8 @@ def build_img(linker_script: Path, always_rebuild: bool = True):
             f.truncate(exfat_part_sectors * 512)
 
         run(["mkfs.exfat", str(exfat_tmp)], extra_path="/usr/sbin:/sbin")
-        inject_files_into_exfat(exfat_tmp, user_bins)
+        injections = _collect_os_injections(user_bins)
+        inject_files_into_exfat(exfat_tmp, injections)
 
         with open(img_path, "r+b") as dst, open(exfat_tmp, "rb") as src:
             dst.seek(exfat_part_offset)

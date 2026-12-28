@@ -388,7 +388,7 @@ Booting WindogeOS, much wow.\n\
     fs.chdir("..");
     pcspk.beep(500, 100);
 
-    run("useless.elf", 262144, 0, NULL);
+    run("/programs/useless.elf", 262144, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
     sleep_ms(1000);
