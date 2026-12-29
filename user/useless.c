@@ -34,7 +34,7 @@ void start(void) {
         }
         
         else if (strcmp(new, "run-useless") == 0) {
-            root_proc(PROC_RUN, "programs/useless_again.elf", 32768, 0, NULL);
+            proccess.start("programs/useless_again.elf", 32768, 0, NULL);
         }
         
         else {
@@ -42,6 +42,6 @@ void start(void) {
         }
     }
 
-    root_proc(PROC_EXIT);
+    proccess.exit();
     while (1);
 }

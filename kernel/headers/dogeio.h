@@ -988,25 +988,42 @@ extern const acpi_table acpi;
 
 // rtc time
 typedef struct {
-    uint8_t second;
-    uint8_t minutes;
-    uint8_t hour;
-    uint8_t day;
-    uint8_t month;
+    uint8_t  second;
+    uint8_t  minutes;
+    uint8_t  hour;
+    uint8_t  day;
+    uint8_t  month;
     uint16_t year;
-    uint8_t weekday;
+    uint8_t  weekday;
 } rtc_t;
 
+struct rtc_device;
+
 typedef struct {
-    uint16_t addr_port;
-    uint16_t data_port;
-    void (*get_time)(rtc_t *time);
+    rtc_t       (*get_time)(struct rtc_device *dev);
     const char *(*get_weekday_name)(uint8_t weekday);
     const char *(*get_month_name)(uint8_t month);
-    void (*date_to_str)(const rtc_t *time, char *buf);
-    void (*time_to_str)(const rtc_t *time, char *buf);
-    void (*to_str)(const rtc_t *time, char *buf);
-} rtc_driver_t;
+    void        (*date_to_str)(struct rtc_device *dev, const rtc_t *time, char *buf);
+    void        (*time_to_str)(struct rtc_device *dev, const rtc_t *time, char *buf);
+    void        (*to_str)(struct rtc_device *dev, const rtc_t *time, char *buf);
+} rtc_ops_t;
+
+typedef struct rtc_device {
+    const rtc_ops_t *ops;
+    uint16_t         addr_port;
+    uint16_t         data_port;
+} rtc_device_t;
+
+static inline rtc_t rtc_get_time(rtc_device_t *dev) {
+    return dev->ops->get_time(dev);
+}
+
+static inline void rtc_to_str(rtc_device_t *dev, const rtc_t *time, char *buf) {
+    dev->ops->to_str(dev, time, buf);
+}
+
+extern const rtc_ops_t rtc;
+extern rtc_device_t rtc_dev;
 
 // pc speaker;
 typedef struct {
