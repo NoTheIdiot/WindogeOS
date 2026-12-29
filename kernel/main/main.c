@@ -360,8 +360,8 @@ Booting WindogeOS, much wow.\n\
     }
 
     init_syscalls();
-    extern exfat_vol boot_drive;
-    int please_work = exfat.mount(&boot_drive, 4096);
+    extern mount_t boot_drive;
+    int please_work = dogefs.auto_mount(&boot_drive, 0);
 
     if (please_work == 0) {
         printf("\033[96mMounted boot drive\n\033[0m");

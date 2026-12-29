@@ -312,162 +312,79 @@ void pcie_write_32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_o
 // exfat and vfs
 // exfat boot sector struct
 // unusually huge
+
+#define DOGEFS_SECTOR_SIZE       4096
+#define DOGEFS_BLOCK_SIZE        4096
+#define DOGEFS_SECTORS_PER_BLOCK (DOGEFS_BLOCK_SIZE / DOGEFS_SECTOR_SIZE)
+#define DOGEFS_ENTRIES_PER_BLOCK (DOGEFS_BLOCK_SIZE / sizeof(file_entry))       // 64 entries per block
+#define DOGEFS_FREE_SLOTS        (DOGEFS_BLOCK_SIZE / sizeof(free_block_entry)) // 256 free ranges per block
+#define DOGEFS_MAX_NAME          40
+
 typedef struct __attribute__((packed)) {
-    uint8_t  jump_boot[3];  // is 0xEb, 0x76, and 0x90
-    char     name[8];       // is "EXFAT   ", kinda dumb ngl
-    uint8_t  nothing[53];   // wowwwww nothing but zeros again
-    uint64_t random_offset; // boom random offset
-    uint64_t volume_length; // volume length, in unit of sector
-    uint32_t fat_offset;    // offset of the fat area origin
-    uint32_t fat_length;    // length of the fats, caseoh has 500MB
-    uint32_t heap_offset;   
-    uint32_t cluster_count;
-    uint32_t first_cluster;
-    uint32_t serial_numer;
-    uint16_t revision;
-    uint16_t flags;             // wat is this
-    uint8_t  bytes_per_sector;  // set to 512
-    uint8_t  sectors_per_cluster;
-    uint8_t  fats;
-    uint8_t  drive_selected;    // drive like C:/ or D:/
-    uint8_t  in_used;
-    uint8_t  nothing_again[7];
-    uint8_t  boot_code[390];
-    uint16_t boot_sig;
-} exfat_boot;
+    uint8_t  magic[12];           // 0x99 followed by "DOGEFS HUH\0"
+    uint16_t block_size;          // must be 4096
+    uint16_t reserved;            // 0 to keep total_blocks 8-byte aligned
+    uint64_t total_blocks;        // total 4KB blocks in partition
+    uint64_t free_tracking_block; // block index of free extent table
+    uint64_t root_block;          // block index of root directory
+    uint64_t next_free_block;     // hint for first free block
+    char     drive_name[16];      // volume label
+} drive_information;              // 64 bytes
 
 enum {
-    EXFAT_FAT_FREE         = 0x00000000U,
-    EXFAT_FAT_MEDIA_TYPE   = 0xFFFFFFF8U, 
-    EXFAT_FAT_BAD_CLUSTER  = 0xFFFFFFF7U,
-    EXFAT_FAT_END_OF_CHAIN = 0xFFFFFFFFU
-};
-
-enum {
-    ENTRY_EOD           = 0x00,
-    ENTRY_ALLOCATION    = 0x81,
-    ENTRY_UPCASE_TABLE  = 0x82,
-    ENTRY_VOLUME_LABEL  = 0x83,
-    ENTRY_FS_OR_DIR     = 0x85,
-    ENTRY_EXTENSION     = 0xC0,
-    ENTRY_FILENAME      = 0xC1,
-    ENTRY_GUID          = 0xA0,
-    ENTRY_TEXFAT_PAD    = 0xA1,
+    FREE_ENTRY       = 0x00,
+    FILE_ENTRY       = 0x01,
+    FOLDER_ENTRY     = 0x02,
+    DIR_HEADER_ENTRY = 0x03,      // slot 0 of a directory block; start_block links to next folder block
 };
 
 typedef struct __attribute__((packed)) {
-    uint8_t entry_type;
-    uint8_t flags;
-    uint8_t nothing[18];
-    uint32_t first_cluster;
-    uint64_t data_length;
-} bitmap_entry;
+    uint8_t  type;                // FREE_ENTRY, FILE_ENTRY, FOLDER_ENTRY, or DIR_HEADER_ENTRY
+    uint8_t  flags;               // reserved for future attributes
+    uint16_t reserved;            // preserves alignment for 32/64-bit fields
+    uint32_t block_count;         // number of contiguous 4KB blocks
+    uint64_t start_block;         // first 4KB data block or child/next folder block
+    uint64_t size;                // file size in bytes
+    char     name[DOGEFS_MAX_NAME]; // NUL-terminated UTF-8 name (up to 39 chars)
+} file_entry;                     // 64 bytes (64 entries per 4096B block)
 
 typedef struct __attribute__((packed)) {
-    uint8_t  entry;
-    uint8_t  secondary_count;
-    uint16_t checksum;
-    uint16_t attribute;
-    uint16_t reserved1;
-    uint32_t created_timestamp;
-    uint32_t last_modified_timestamp;
-    uint32_t last_accessed_timestamp;
-    uint8_t  created_10ms;
-    uint8_t  last_modified_10ms;
-    uint8_t  created_tz_offset;
-    uint8_t  last_modified_tz;
-    uint8_t  last_accessed_tz;
-    uint8_t  reserved2[7];
-} file_entry;
+    uint64_t start_block;         // first free 4KB block in range
+    uint64_t block_count;         // number of contiguous free blocks (0 = unused slot)
+} free_block_entry;               // 16 bytes (256 ranges per 4096B block)
 
-typedef struct __attribute__((packed)) {
-    uint8_t entry;      // 0xC0
-    uint8_t secondary_flags;
-    uint8_t nothing;
-    uint8_t name_len;   // length of the filename, maxes at 255
-    uint16_t name_hash; // filename hash
-    uint16_t nothing_again;
-    uint64_t valid_data_length;
-    uint32_t nothing_for_fuck_sake;
-    uint32_t first_cluster;
-    uint64_t data_length;
-} stream_extension;
-
-typedef struct __attribute__((packed)) {
-    uint8_t entry;      // 0xC1
-    uint8_t secondary_flags;
-    uint16_t filename[15];
-} filename_entry;
-
-// exfat partition or drive
-typedef struct __attribute__((packed)) {
-    uint8_t drive;
-    uint64_t starting_lba;
-    exfat_boot boot;
-
-    uint32_t bytes_per_sector;      // should be 512
-    uint32_t sectors_per_cluster;   // idk this one
-    uint32_t bytes_per_cluster;     // im sure that math can do this one 
-
-    uint32_t bitmap_first_cluster;
-    uint64_t bitmap_size;
-    uint8_t* bitmap_cahce;          // optional
-
-    uint16_t upcase_table[65536];   // 128 KB (131072 B)
-} exfat_vol;
-
-typedef struct __attribute__((packed)) {
-    uint8_t  entry;          // 0x82
-    uint8_t  nothing1[3];
-    uint32_t checksum;
-    uint8_t  nothing2[12];
-    uint32_t first_cluster;
-    uint64_t data_length;
-} upcase_entry;
-
-typedef struct __attribute__((packed)) {
-    uint16_t year;   // e.g., 2026
-    uint8_t  month;  // 1-12
-    uint8_t  day;    // 1-31
-    uint8_t  hour;   // 0-23
-    uint8_t  minute; // 0-59
-    uint8_t  second; // 0-59 (combines 2-sec resolution + 10ms increment)
-} exfat_datetime;
-
-typedef struct __attribute__((packed)) {
-    uint8_t entry_type;
-    uint8_t payload[31];
-} dir_slot;
-
-typedef struct __attribute__((packed)) {
-    const exfat_vol *vol;
-    uint32_t curr_cluster;
-    uint32_t curr_sector;
-    size_t   slot_in_sector;
-    bool     no_fat_chain;
-    uint8_t  sec_buf[4096];
-    bool     sector_loaded;
-} dir_cursor;
+// Enforce on-disk struct sizes at compile time
+_Static_assert(sizeof(drive_information) == 64, "drive_information must be 64 bytes");
+_Static_assert(sizeof(file_entry)        == 64, "file_entry must be 64 bytes");
+_Static_assert(sizeof(free_block_entry)  == 16, "free_block_entry must be 16 bytes");
 
 typedef struct {
-    char     name[256];
-    uint64_t size;
-    uint16_t attr;
-} file;
+    int               mounted;
+    uint8_t           drive_id;
+    uint64_t          lba;
+    drive_information info;
+    uint8_t           scratch[DOGEFS_BLOCK_SIZE]; // shared 4KB bounce buffer to avoid stack pressure
+} mount_t;
 
 typedef struct {
-    int (*mount)(exfat_vol* vol, uint64_t lba);
-    int (*read)(exfat_vol* vol, char* filename, void* out, size_t max);
-    int (*write)(exfat_vol* vol, const char* filename, const void* data, size_t len);
-    int (*create)(exfat_vol* vol, const char* filename);
-    int (*mkdir)(exfat_vol* vol, const char* path);
-    int (*chdir)(exfat_vol* vol, const char* path);
-    int (*list_dir)(exfat_vol* vol, const char* dir_path, file* out_entries, size_t max_entries);
-    int (*delete)(exfat_vol *vol, const char *filename);
-    int (*append)(exfat_vol *vol, const char *filename, const void *data, size_t len);
-    bool (*exists)(exfat_vol *vol, const char *filename);
-} exfat_vtable;
-extern const exfat_vtable exfat;
+    mount_t   *mnt;
+    uint64_t   dir_block;         // directory block containing this entry
+    uint32_t   dir_slot;          // slot index (1..63) within dir_block
+    file_entry entry;             // cached directory entry
+} dogefs_file_t;
+typedef struct {
+    const char *name;
+    int     (*mount)(mount_t *mnt, uint8_t drive_id, uint64_t part_lba);
+    int     (*auto_mount)(mount_t *mnt, uint8_t drive_id);
+    int     (*open)(mount_t *mnt, const char *path, int create_if_missing, dogefs_file_t **out_file);
+    int64_t (*read)(dogefs_file_t *file, uint64_t offset, void *buf, uint64_t len);
+    int64_t (*write)(dogefs_file_t *file, uint64_t offset, const void *buf, uint64_t len);
+    int     (*close)(dogefs_file_t *file);
+    int     (*mkdir)(mount_t *mnt, const char *path);
+    int     (*unlink)(mount_t *mnt, const char *path);
+} dogefs_vtable_t;
+
+extern const dogefs_vtable_t dogefs;
 
 typedef struct {
     int (*create)(char* filename);

@@ -31,6 +31,7 @@ binaries_dir = Path("binaries")
 limine_bin = binaries_dir / "limine-binary"
 limine_bios_files = ["limine-bios.sys"]
 ovmf_fd = binaries_dir / "ovmf-code-x86_64.fd"
+dogefs_tool = shutil.which("dogefs") or shutil.which("mkfs.dogefs") or "dogefs"
 
 cc = "clang"
 nasm = "nasm"
@@ -130,6 +131,7 @@ total_sectors = (img_size_mib * 1024 * 1024) // 512
 data_part_sectors = total_sectors - 34 - data_part_start
 data_part_end = data_part_start + data_part_sectors - 1
 data_part_offset = data_part_start * 512
+data_part_blocks = (data_part_sectors * 512) // 4096
 
 qemu_machine = ["-M", "q35,pcspk-audiodev=snd0"]
 qemu_cpu = []
@@ -289,7 +291,7 @@ def build_user() -> list[Path]:
     return built
 
 
-def build_img(linker: Path) -> Path:
+def build_img(linker: Path, label: str = "WINDOGE", pack_dir: Path | None = None) -> Path:
     require_file(limine_bin, "limine binary")
     require_file(limine_conf, "limine.conf")
     bios_sys = require_file(binaries_dir / "limine-bios.sys", "limine-bios.sys")
@@ -316,6 +318,19 @@ def build_img(linker: Path) -> Path:
     run(["mmd", "-i", boot_img, "::/boot", "::/boot/limine"])
     run(["mcopy", "-i", boot_img, kbin, "::/boot"])
     run(["mcopy", "-i", boot_img, limine_conf, bios_sys, "::/boot/limine"])
+
+    if data_part_blocks > 0:
+        mkfs_cmd = [
+            dogefs_tool,
+            "--img", str(img_path),
+            "--blocks", str(data_part_blocks),
+            "--offset", str(data_part_offset),
+            "--label", label[:15],
+        ]
+        if pack_dir and pack_dir.is_dir():
+            mkfs_cmd.extend(["--pack", str(pack_dir)])
+        run(mkfs_cmd)
+
     return img_path
 
 
@@ -373,6 +388,8 @@ def main():
     parser.add_argument("target", nargs="?", default="img", choices=["img", "kernel", "user", "run", "run-uefi", "clean", "distclean", "check"])
     parser.add_argument("--checks", default=None)
     parser.add_argument("--linker", default=None)
+    parser.add_argument("--label", default="WINDOGE")
+    parser.add_argument("--pack", type=Path, default=None)
     parser.add_argument("--nvme", action="store_true")
     parser.add_argument("--nvme-disk", type=Path, default=None)
     parser.add_argument("--usb", action="store_true")
@@ -391,7 +408,7 @@ def main():
     elif args.target == "user":
         build_user()
     elif args.target == "img":
-        build_img(resolve_linker(args.linker))
+        build_img(resolve_linker(args.linker), label=args.label, pack_dir=args.pack)
     elif args.target in ("run", "run-uefi"):
         require_file(img_path, "disk image")
         cmd = [

@@ -24,7 +24,6 @@ typedef struct process {
 } process_t;
 
 extern process_t* current_proc;
-extern exfat_vol boot_drive;
 extern void __attribute__((noreturn)) syscall_exit_to_launcher(void);
 extern int run(char* filename, size_t size, int argc, char** argv);
 
