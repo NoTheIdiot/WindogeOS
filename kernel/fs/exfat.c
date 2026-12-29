@@ -1229,18 +1229,21 @@ static int exfat_write_at(exfat_vol *vol, const char *abs_path,
 
 static int mount_drive(exfat_vol *vol, uint64_t lba) {
     if (!vol) {
-        sprintf("[exfat] mount failed: vol is NULL\n");
+        sprintf("[exfat] mount failed: NULL volume\n");
         return -1;
     }
 
     vol->starting_lba = lba;
+    vol->bitmap_first_cluster = 0;
+    vol->bitmap_size = 0;
 
     uint8_t boot_sec[EXFAT_MAX_SECTOR];
     memset(boot_sec, 0, sizeof(boot_sec));
-    int rrc = disk.read(vol->drive, lba, boot_sec);
-    if (rrc != 0) {
-        sprintf("[exfat] disk.read failed: drive=%u lba=%llu rc=%d\n",
-                vol->drive, (unsigned long long)lba, rrc);
+
+    int rc = disk.read(vol->drive, lba, boot_sec);
+    if (rc != 0) {
+        sprintf("[exfat] boot sector read failed: drive=%u lba=%llu rc=%d\n",
+                vol->drive, (unsigned long long)lba, rc);
         return -1;
     }
 
@@ -1248,126 +1251,159 @@ static int mount_drive(exfat_vol *vol, uint64_t lba) {
 
     uint16_t sig = exfat_read_u16_le((const uint8_t *)&vol->boot.boot_sig);
     if (sig != 0xAA55u) {
-        sprintf("[exfat] bad boot_sig: 0x%04x (bytes 510..511: %02x %02x) at lba=%llu\n",
-                sig, boot_sec[510], boot_sec[511], (unsigned long long)lba);
+        sprintf("[exfat] invalid boot signature: 0x%04x\n", sig);
         return -1;
     }
 
     uint8_t bps_shift = vol->boot.bytes_per_sector;
     uint8_t spc_shift = vol->boot.sectors_per_cluster;
 
-    if (bps_shift < 9 || bps_shift > 12) {
-        sprintf("[exfat] invalid bytes_per_sector shift: %u\n", bps_shift);
+    if (bps_shift < 9 || bps_shift > 12 || spc_shift > 25u - bps_shift) {
+        sprintf("[exfat] invalid sector/cluster shifts: bps=%u spc=%u\n",
+                bps_shift, spc_shift);
         return -1;
     }
-    vol->bytes_per_sector = 1u << bps_shift;
 
-    if (spc_shift > 25u - bps_shift) {
-        sprintf("[exfat] invalid sectors_per_cluster shift: %u\n", spc_shift);
-        return -1;
-    }
+    vol->bytes_per_sector = 1u << bps_shift;
     vol->sectors_per_cluster = 1u << spc_shift;
     vol->bytes_per_cluster = vol->bytes_per_sector * vol->sectors_per_cluster;
 
     if (vol->boot.cluster_count == 0 || vol->boot.fat_length == 0) {
-        sprintf("[exfat] zero cluster_count=%u or fat_length=%u\n",
-                vol->boot.cluster_count, vol->boot.fat_length);
+        sprintf("[exfat] invalid filesystem geometry\n");
         return -1;
     }
 
     g_exfat_root_cluster = exfat_read_u32_le((const uint8_t *)&vol->boot.first_cluster);
+
     if (!exfat_valid_cluster(vol, g_exfat_root_cluster)) {
-        sprintf("[exfat] invalid root first_cluster=%u (cluster_count=%u)\n",
-                g_exfat_root_cluster, vol->boot.cluster_count);
+        sprintf("[exfat] invalid root cluster: %u\n", g_exfat_root_cluster);
         return -1;
     }
 
-    uint32_t first_fat_val = 0;
-    bool root_contig = false;
-    if (exfat_fat_get(vol, g_exfat_root_cluster, &first_fat_val) == 0 &&
-        first_fat_val == EXFAT_FAT_FREE) {
-        root_contig = true;
+    uint32_t current = g_exfat_root_cluster;
+    uint64_t clusters = 0;
+
+    while (exfat_valid_cluster(vol, current)) {
+        clusters++;
+
+        if (clusters > vol->boot.cluster_count) {
+            sprintf("[exfat] root directory FAT cycle detected\n");
+            return -2;
+        }
+
+        uint32_t next = EXFAT_FAT_END_OF_CHAIN;
+
+        if (exfat_next_cluster(vol, current, &next) != 0) {
+            sprintf("[exfat] failed to read root FAT chain at cluster=%u\n", current);
+            return -2;
+        }
+
+        if (next == EXFAT_FAT_END_OF_CHAIN) {
+            break;
+        }
+
+        if (!exfat_valid_cluster(vol, next)) {
+            sprintf("[exfat] invalid root FAT entry: %u\n", next);
+            return -2;
+        }
+
+        current = next;
     }
 
-    uint64_t clusters = 1;
-    if (root_contig) {
-        uint32_t c = g_exfat_root_cluster;
-        while ((uint64_t)c + 1 < (uint64_t)vol->boot.cluster_count + 2) {
-            bool alloc = false;
-            if (exfat_bitmap_get(vol, c + 1, &alloc) != 0) break;
-            if (!alloc) break;
-            uint32_t fval = 0;
-            if (exfat_fat_get(vol, c + 1, &fval) == 0 && fval != EXFAT_FAT_FREE) break;
-            c++;
-            clusters++;
-        }
-        g_exfat_root_no_fat = true;
-    } else {
-        uint32_t cur = g_exfat_root_cluster;
-        for (;;) {
-            uint32_t next = EXFAT_FAT_END_OF_CHAIN;
-            int rc = exfat_next_cluster(vol, cur, &next);
-            if (rc != 0) {
-                sprintf("[exfat] root chain walk failed at cluster=%u rc=%d\n", cur, rc);
-                return -2;
-            }
-            if (next == EXFAT_FAT_END_OF_CHAIN) break;
-            if (!exfat_valid_cluster(vol, next) || clusters >= vol->boot.cluster_count) {
-                sprintf("[exfat] root chain invalid next=%u\n", next);
-                return -2;
-            }
-            cur = next;
-            clusters++;
-        }
-        g_exfat_root_no_fat = false;
+    if (clusters == 0) {
+        sprintf("[exfat] empty root directory chain\n");
+        return -2;
     }
 
     g_exfat_root_len = clusters * vol->bytes_per_cluster;
+    g_exfat_root_no_fat = false;
+
+    sprintf("[exfat] root cluster=%u clusters=%llu size=%llu\n",
+            g_exfat_root_cluster,
+            (unsigned long long)clusters,
+            (unsigned long long)g_exfat_root_len);
 
     dir_slot slot;
     uint32_t offset = 0;
     bool found_bitmap = false;
 
     while ((uint64_t)offset + EXFAT_ENTRY_SIZE <= g_exfat_root_len) {
-        if (exfat_chain_read(vol, g_exfat_root_cluster, g_exfat_root_len,
-                             g_exfat_root_no_fat, offset, &slot, EXFAT_ENTRY_SIZE) !=
-            (int)EXFAT_ENTRY_SIZE) {
-            sprintf("[exfat] root read failed at offset=%u\n", offset);
+        int read_rc = exfat_chain_read(
+            vol,
+            g_exfat_root_cluster,
+            g_exfat_root_len,
+            false,
+            offset,
+            &slot,
+            EXFAT_ENTRY_SIZE
+        );
+
+        if (read_rc != (int)EXFAT_ENTRY_SIZE) {
+            sprintf("[exfat] root directory read failed at offset=%u rc=%d\n",
+                    offset, read_rc);
             return -3;
         }
-        if (slot.entry_type == ENTRY_EOD) break;
+
+        if (slot.entry_type == ENTRY_EOD) {
+            break;
+        }
+
         if (slot.entry_type == ENTRY_ALLOCATION) {
             const bitmap_entry *be = (const bitmap_entry *)&slot;
-            vol->bitmap_first_cluster = exfat_read_u32_le((const uint8_t *)&be->first_cluster);
-            vol->bitmap_size = exfat_read_u64_le((const uint8_t *)&be->data_length);
+
+            vol->bitmap_first_cluster =
+                exfat_read_u32_le((const uint8_t *)&be->first_cluster);
+
+            vol->bitmap_size =
+                exfat_read_u64_le((const uint8_t *)&be->data_length);
+
             found_bitmap = true;
+
+            sprintf("[exfat] allocation bitmap: cluster=%u size=%llu\n",
+                    vol->bitmap_first_cluster,
+                    (unsigned long long)vol->bitmap_size);
         } else if (slot.entry_type == ENTRY_UPCASE_TABLE) {
             const upcase_entry *ue = (const upcase_entry *)&slot;
-            uint32_t uc_first = exfat_read_u32_le((const uint8_t *)&ue->first_cluster);
-            uint64_t uc_len = exfat_read_u64_le((const uint8_t *)&ue->data_length);
-            bool uc_no_fat = (ue->nothing1[0] & EXFAT_STREAM_NO_FAT) != 0;
+
+            uint32_t uc_first =
+                exfat_read_u32_le((const uint8_t *)&ue->first_cluster);
+
+            uint64_t uc_len =
+                exfat_read_u64_le((const uint8_t *)&ue->data_length);
+
             if (exfat_valid_cluster(vol, uc_first) && uc_len > 0) {
                 size_t entries = (size_t)(uc_len / 2u);
                 if (entries > 65536u) entries = 65536u;
+
                 for (size_t i = 0; i < entries; i++) {
                     uint8_t pair[2];
-                    if (exfat_chain_read(vol, uc_first, uc_len, uc_no_fat,
+
+                    if (exfat_chain_read(vol, uc_first, uc_len, false,
                                          i * 2u, pair, 2u) == 2) {
                         vol->upcase_table[i] = exfat_read_u16_le(pair);
                     }
                 }
             }
         }
+
         offset += EXFAT_ENTRY_SIZE;
     }
 
     if (!found_bitmap) {
-        sprintf("[exfat] bitmap entry not found in root (cluster=%u len=%llu)\n",
-                g_exfat_root_cluster, (unsigned long long)g_exfat_root_len);
+        sprintf("[exfat] allocation bitmap not found\n");
+        return -4;
+    }
+
+    if (!exfat_valid_cluster(vol, vol->bitmap_first_cluster)) {
+        sprintf("[exfat] invalid allocation bitmap cluster\n");
         return -4;
     }
 
     strcpy(g_exfat_cwd, "/");
+
+    sprintf("[exfat] mounted successfully: drive=%u lba=%llu\n",
+            vol->drive, (unsigned long long)lba);
+
     return 0;
 }
 
