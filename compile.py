@@ -11,6 +11,7 @@ nvme_img_default = Path(f"{image_name}-nvme.img")
 usb_img_default = Path("usb.img")
 kernel_dir = Path("kernel")
 user_dir = Path("user")
+user_system_dir = user_dir / "system"
 programs_dir = Path("programs")
 library_dir = Path("library")
 libc_dir = library_dir / "libc"
@@ -22,6 +23,8 @@ kernel_bin = Path("kernel/bin/kernel")
 obj_dir = Path("kernel/obj")
 user_bin_dir = Path("user/bin")
 user_obj_dir = Path("user/obj")
+system_bin_dir = user_system_dir / "bin"
+system_obj_dir = user_system_dir / "obj"
 programs_bin_dir = programs_dir / "bin"
 programs_obj_dir = programs_dir / "obj"
 library_obj_dir = library_dir / "obj"
@@ -94,6 +97,8 @@ user_cflags = [
     f"-I{programs_dir}",
     f"-I{user_dir}",
     f"-I{user_dir}/headers",
+    f"-I{user_system_dir}",
+    f"-I{user_system_dir}/headers",
     "-Ikernel/headers",
 ]
 
@@ -116,6 +121,8 @@ user_nasm_flags = [
     f"-I{programs_dir}/",
     f"-I{user_dir}/",
     f"-I{user_dir}/headers/",
+    f"-I{user_system_dir}/",
+    f"-I{user_system_dir}/headers/",
 ]
 
 img_size_mib = 32
@@ -264,7 +271,7 @@ def link_user_bin(objs: list[Path], out_bin: Path, libc_path: Path | None, whole
 
 def build_user() -> list[Path]:
     built: list[Path] = []
-    for d in (programs_obj_dir, programs_bin_dir, user_obj_dir, user_bin_dir):
+    for d in (programs_obj_dir, programs_bin_dir, user_obj_dir, user_bin_dir, system_obj_dir, system_bin_dir):
         shutil.rmtree(d, ignore_errors=True)
 
     libc_path, _ = build_libc()
@@ -281,16 +288,30 @@ def build_user() -> list[Path]:
                 link_user_bin(objs, out, libc_path, whole_libc=True)
                 built.append(out)
 
+    shared_objs = compile_files(collect_files(user_dir / "lib", (".c", ".S", ".asm")), user_obj_dir, user_cflags, user_nasm_flags) if user_dir.is_dir() else []
+
     if user_dir.is_dir():
-        skip = {"bin", "obj", "headers", "lib", "include"}
-        shared_objs = compile_files(collect_files(user_dir / "lib", (".c", ".S", ".asm")), user_obj_dir, user_cflags, user_nasm_flags)
+        skip = {"bin", "obj", "headers", "lib", "include", "system"}
         for entry in sorted(user_dir.iterdir()):
             if entry.name in skip or entry.name.startswith("."):
                 continue
-            srcs = [entry] if entry.is_file() and entry.suffix == ".c" else collect_files(entry, (".c", ".S", ".asm"))
+            srcs = [entry] if entry.is_file() and entry.suffix in (".c", ".S", ".asm") else collect_files(entry, (".c", ".S", ".asm"))
             if srcs:
                 objs = shared_objs + compile_files(srcs, user_obj_dir, user_cflags, user_nasm_flags)
                 out = user_bin_dir / f"{entry.stem}.elf"
+                link_user_bin(objs, out, libc_path, whole_libc=False)
+                built.append(out)
+
+    if user_system_dir.is_dir():
+        skip = {"bin", "obj", "headers", "lib", "include"}
+        sys_shared_objs = shared_objs + compile_files(collect_files(user_system_dir / "lib", (".c", ".S", ".asm")), system_obj_dir, user_cflags, user_nasm_flags)
+        for entry in sorted(user_system_dir.iterdir()):
+            if entry.name in skip or entry.name.startswith("."):
+                continue
+            srcs = [entry] if entry.is_file() and entry.suffix in (".c", ".S", ".asm") else collect_files(entry, (".c", ".S", ".asm"))
+            if srcs:
+                objs = sys_shared_objs + compile_files(srcs, system_obj_dir, user_cflags, user_nasm_flags)
+                out = system_bin_dir / f"{entry.stem}.elf"
                 link_user_bin(objs, out, libc_path, whole_libc=False)
                 built.append(out)
 
@@ -298,17 +319,36 @@ def build_user() -> list[Path]:
 
 
 def stage_rootfs(pack_dir: Path | None) -> Path:
-    """Stage files into a temporary rootfs so everything in user/ lands in /programs."""
+    """Stage files into a temporary rootfs: user/system -> /system, user/ & ELFs -> /programs."""
     shutil.rmtree(rootfs_stage_dir, ignore_errors=True)
     target_programs = rootfs_stage_dir / "programs"
+    target_system = rootfs_stage_dir / "system"
     target_programs.mkdir(parents=True, exist_ok=True)
+    target_system.mkdir(parents=True, exist_ok=True)
 
     if pack_dir and pack_dir.is_dir():
         shutil.copytree(pack_dir, rootfs_stage_dir, dirs_exist_ok=True)
         target_programs.mkdir(parents=True, exist_ok=True)
+        target_system.mkdir(parents=True, exist_ok=True)
+
+    if user_system_dir.is_dir():
+        skip = {"bin", "obj", "headers", "lib", "include"}
+        src_exts = {".c", ".S", ".asm", ".h"}
+        for entry in sorted(user_system_dir.iterdir()):
+            if entry.name in skip or entry.name.startswith("."):
+                continue
+            if entry.is_file() and entry.suffix not in src_exts:
+                shutil.copy2(entry, target_system / entry.name)
+            elif entry.is_dir() and not collect_files(entry, (".c", ".S", ".asm")):
+                shutil.copytree(entry, target_system / entry.name, dirs_exist_ok=True)
+
+    if system_bin_dir.is_dir():
+        for elf in sorted(system_bin_dir.iterdir()):
+            if elf.is_file():
+                shutil.copy2(elf, target_system / elf.name)
 
     if user_dir.is_dir():
-        skip = {"bin", "obj", "headers", "lib", "include"}
+        skip = {"bin", "obj", "headers", "lib", "include", "system"}
         for entry in sorted(user_dir.iterdir()):
             if entry.name in skip or entry.name.startswith("."):
                 continue
@@ -348,9 +388,9 @@ def pack_ext2_partition(part_img: Path, staged_dir: Path, label: str, blocks: in
         rel = item.relative_to(staged_dir).as_posix()
         ext2_path = f"/{rel}"
         if item.is_dir():
-            script_lines.append(f"mkdir {ext2_path}")
+            script_lines.append(f'mkdir "{ext2_path}"')
         elif item.is_file():
-            script_lines.append(f"write {item} {ext2_path}")
+            script_lines.append(f'write "{item}" "{ext2_path}"')
 
     if script_lines:
         with tempfile.NamedTemporaryFile("w", delete=False, suffix=".debugfs") as tf:
@@ -425,6 +465,8 @@ def clean(dist: bool = False):
         kernel_bin.parent,
         user_obj_dir,
         user_bin_dir,
+        system_obj_dir,
+        system_bin_dir,
         programs_obj_dir,
         programs_bin_dir,
         library_obj_dir,

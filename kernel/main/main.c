@@ -311,11 +311,11 @@ extern ext2_fs_t boot_drive;
 
 int init_filesystem(uint8_t drive_id) {
     if (ext2.auto_mount(&boot_drive, drive_id) < 0) {
-        printf("\033[91m[fs] failed to auto-mount ext2 on drive %u\033[0m\n", drive_id);
+        sprintf("\033[91m[fs] failed to auto-mount ext2 on drive %u\033[0m\n", drive_id);
         return -1;
     }
 
-    printf("\033[92m[fs] mounted %s at LBA %llu (block_size=%u)\033[0m\n",
+    sprintf("\033[92m[fs] mounted %s at LBA %llu (block_size=%u)\033[0m\n",
            ext2.name,
            (unsigned long long)boot_drive.part_lba,
            boot_drive.block_size);
@@ -377,22 +377,11 @@ Booting WindogeOS, much wow.\n\
     init_syscalls();
     int please_work = init_filesystem(0);
 
-    if (please_work == 0) {
-        printf("\033[96mMounted boot drive\n\033[0m");
-    } else {
+    if (please_work != 0) {
         printf("\033[91mMount boot drive failed, try rebooting.\033[0m\n");
     }
-
-    char entries[32][EXT2_MAX_NAME + 1];
-    int n = ext2.list(&boot_drive, "/programs", entries, 32);
-    if (n >= 0) {
-        for (int i = 0; i < n; i++) {
-            printf("%s\n", entries[i]);
-        }
-    }
-    fs.chdir("programs");
-    if (!fs.exists("useless.elf")) {printf("shit\n");}
-    run("/programs/useless.elf", 262144, 0, NULL);
+    if (!fs.exists("/system")) {printf("shit\n");}
+    run("/system/init.elf", 262144, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
     hcf();
