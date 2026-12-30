@@ -1,6 +1,7 @@
 #include "../library/dogeio.h"
 #include "../library/root.h"
 #include "../library/string.h"
+#include <stdcountof.h>
 
 void clear(void) {
     printf("\033[2J\033[H");
@@ -10,7 +11,6 @@ void _start(void) {
     char new[64];
     printf("Useless shell\n");
 
-    fs.create("shiba");
     while (1) {
         input("# ", new, 64);
 
@@ -39,7 +39,22 @@ void _start(void) {
         }
         
         else if (strcmp(new, "run-useless") == 0) {
-            proccess.start("/programs/useless_again.elf", 32768, 0, NULL);
+            char* array[] = {"string", "another string"};
+            proccess.start("/programs/useless_again.elf", 32768, 1, array);
+        }
+
+        else if (strcmp(new, "help") == 0) {
+            char* help_message[] = {
+                "Welcome to the useless shell inside of WindogeOS",
+                "Though there is nothing, wait for v0.5 dumbass",
+                "Idk what to put here though :D",
+                "Commands:",
+                "read, write, create, clear, print, help, run-useless, exit",
+            };
+            int array_size = countof(help_message);
+            for (int i = 0; i < array_size; i++) {
+                printf("%s\n", help_message[i]);
+            }
         }
         
         else {
