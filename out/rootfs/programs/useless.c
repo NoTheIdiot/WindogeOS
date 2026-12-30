@@ -24,13 +24,18 @@ void _start(void) {
             break;
         } else if (strcmp(new, "clear") == 0) {
             clear();
-        } else if (strcmp(new, "read") == 0) {
+        } else if (startswith(new, "read")) {
             char buf[4096];
-            int ret = fs.read("shiba", buf, 4096);
+            int ret = fs.read(new + 5, buf, 4096);
             printf("%s, read: %d\n", buf, ret);
-        } else if (strcmp(new, "write") == 0) {
-            int ret = fs.write("shiba", "This is another one\n", 22);
+
+        } else if (startswith(new, "write")) {
+            int ret = fs.write(new + 6, "This is another one\n", 22);
             printf("ret: %d", ret);
+        }
+
+        else if (startswith(new, "create")) {
+            fs.create(new + 8);
         }
         
         else if (strcmp(new, "run-useless") == 0) {

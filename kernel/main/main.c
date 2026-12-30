@@ -383,17 +383,6 @@ Booting WindogeOS, much wow.\n\
         printf("\033[91mMount boot drive failed, try rebooting.\033[0m\n");
     }
 
-    char buf[32];
-    fs.create("hi");
-    fs.write("hi", (void*)"hi there\n", 11);
-    fs.read("hi",buf,32);
-    printf(buf);
-
-    fs.mkdir("folder");
-    fs.chdir("folder");
-    fs.create("fish");
-    fs.chdir("..");
-
     char entries[32][EXT2_MAX_NAME + 1];
     int n = ext2.list(&boot_drive, "/programs", entries, 32);
     if (n >= 0) {
