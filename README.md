@@ -38,8 +38,7 @@ Then use `python compile.py run` to boot the disk image in a virtual machine.
 ### Booting on real hardware (very wow)
 __*Note*__: It's probably not a good idea to flash WindogeOS to your main machine. A test machine or an older spare machine is a better idea. If you want to use this on your main machine, maybe wait till it's actually usable? (same time as 2.3 gd release lol)
 
-WindogeOS can now support SATA and NVME. No USB MSC yet, so just flash it into a hard drive: `sudo dd if=/path/to/WindogeOS/windoge_os.img of=your_drive bs=4M status=progress conv=fsync`
-
+WindogeOS can now support SATA and NVME. USB MSC is support but installing isnt implemented yet
 ## Contributing
 Thanks for contributing :D
 
