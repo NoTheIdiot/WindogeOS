@@ -3,7 +3,7 @@ Not unix. Also lightweight and tiny. Still CLI idk.
 
 ## Minimum requirements
  - Practically all 64 bit x86_64 can work
- - Needs 3MB of RAM.
+ - Needs 4MB of RAM.
  - Needs 6MB of SSD.
  
 
