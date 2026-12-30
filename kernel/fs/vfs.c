@@ -1,12 +1,9 @@
 #include <dogeio.h>
-#include <stdint.h>
-#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
-extern int dogefs_readdir(mount_t *mnt, const char *path, uint32_t *cursor, file_entry *out_entry);
-extern int64_t dogefs_read_path(mount_t *mnt, const char *path, uint64_t offset, void *buf, uint64_t len);
-extern int64_t dogefs_write_path(mount_t *mnt, const char *path, uint64_t offset, const void *buf, uint64_t len);
+extern int ext2_lookup(ext2_fs_t *fs, const char *path, uint32_t *out_ino, ext2_inode_t *out_inode);
 
 int fs_create(char* filename);
 int fs_read(char* filename, void* buffer, size_t size);
@@ -18,7 +15,7 @@ bool fs_exists(char* filename);
 
 uint8_t perm_bit = 0;
 
-mount_t boot_drive;
+ext2_fs_t boot_drive;
 
 static char cwd[256] = "/";
 
@@ -66,7 +63,7 @@ static bool normalize_path(const char* input, char* out, size_t out_sz) {
     char* tok = strtok(tmp, "/");
     while (tok != NULL) {
         if (strcmp(tok, ".") == 0 || tok[0] == '\0') {
-            // Skip current directory or empty segments
+            /* Skip current directory or empty segments */
         } else if (strcmp(tok, "..") == 0) {
             if (depth > 0) depth--;
         } else if (depth < 64) {
@@ -118,14 +115,14 @@ int fs_create(char* filename) {
         }
     }
 
-    uint8_t probe;
-    if (dogefs_read_path(&boot_drive, norm, 0, &probe, 0) == 0) {
+    ext2_file_t existing;
+    if (ext2.open(&boot_drive, norm, &existing) == 0) {
         sprintf("\033[91m[vfs] create: file already exists: %s\n\033[0m", filename);
         return -1;
     }
 
-    int64_t result = dogefs_write_path(&boot_drive, norm, 0, "", 0);
-    if (result == 0) {
+    ext2_file_t created;
+    if (ext2.create(&boot_drive, norm, &created) == 0) {
         return 0;
     }
 
@@ -149,7 +146,13 @@ int fs_read(char* filename, void* buffer, size_t size) {
         }
     }
 
-    int64_t bytes_read = dogefs_read_path(&boot_drive, norm, 0, buffer, (uint64_t)size);
+    ext2_file_t file;
+    if (ext2.open(&boot_drive, norm, &file) < 0) {
+        sprintf("\033[91m[vfs] read: failed to read: %s\n\033[0m", filename);
+        return -1;
+    }
+
+    int64_t bytes_read = ext2.read(&file, 0, buffer, (uint64_t)size);
     if (bytes_read < 0) {
         sprintf("\033[91m[vfs] read: failed to read: %s\n\033[0m", filename);
         return -1;
@@ -180,19 +183,14 @@ int fs_write(char* filename, void* buffer, size_t size) {
     }
     if (n == 0) return 0;
 
-    uint64_t offset = 0;
-    uint8_t scan_buf[256];
-    while (1) {
-        int64_t chunk = dogefs_read_path(&boot_drive, norm, offset, scan_buf, sizeof(scan_buf));
-        if (chunk < 0) {
-            offset = 0;
-            break;
+    ext2_file_t file;
+    if (ext2.open(&boot_drive, norm, &file) < 0) {
+        if (ext2.create(&boot_drive, norm, &file) < 0) {
+            return -1;
         }
-        offset += (uint64_t)chunk;
-        if ((uint64_t)chunk < sizeof(scan_buf)) break;
     }
 
-    int64_t written = dogefs_write_path(&boot_drive, norm, offset, trim_buf, (uint64_t)n);
+    int64_t written = ext2.write(&file, file.inode.size, trim_buf, (uint64_t)n);
     return (written < 0) ? -1 : (int)written;
 }
 
@@ -207,7 +205,7 @@ int fs_delete(char* filename) {
         return -1;
     }
 
-    int result = dogefs.unlink(&boot_drive, norm);
+    int result = ext2.unlink(&boot_drive, norm);
     if (result < 0) {
         return -1;
     }
@@ -230,14 +228,13 @@ int fs_mkdir(const char* path) {
         }
     }
 
-    uint32_t cursor = 0;
-    file_entry dummy;
-    if (dogefs_readdir(&boot_drive, norm, &cursor, &dummy) >= 0) {
+    ext2_inode_t existing;
+    if (ext2_lookup(&boot_drive, norm, NULL, &existing) == 0) {
         sprintf("\033[91m[vfs] mkdir: directory already exists: %s\n\033[0m", path);
         return -1;
     }
 
-    int result = dogefs.mkdir(&boot_drive, norm);
+    int result = ext2.mkdir(&boot_drive, norm);
     if (result == 0) {
         return 0;
     }
@@ -262,9 +259,8 @@ int fs_chdir(const char* path) {
         }
     }
 
-    uint32_t cursor = 0;
-    file_entry dummy;
-    if (dogefs_readdir(&boot_drive, norm, &cursor, &dummy) < 0) {
+    ext2_inode_t dir;
+    if (ext2_lookup(&boot_drive, norm, NULL, &dir) < 0 || (dir.mode & EXT2_IFMT) != EXT2_IFDIR) {
         sprintf("\033[91m[vfs] chdir: failed to change directory: %s\n\033[0m", path);
         return -1;
     }
@@ -279,14 +275,8 @@ bool fs_exists(char* filename) {
     char norm[256];
     if (!normalize_path(filename, norm, sizeof(norm))) return false;
 
-    uint8_t probe;
-    if (dogefs_read_path(&boot_drive, norm, 0, &probe, 0) == 0) {
-        return true;
-    }
-
-    uint32_t cursor = 0;
-    file_entry dummy;
-    return dogefs_readdir(&boot_drive, norm, &cursor, &dummy) >= 0;
+    ext2_inode_t info;
+    return ext2_lookup(&boot_drive, norm, NULL, &info) == 0;
 }
 
 const vfs_vtable fs = {

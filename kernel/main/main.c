@@ -307,6 +307,21 @@ void init_nvme_subsystem(void)
     }
 }
 
+extern ext2_fs_t boot_drive;
+
+int init_filesystem(uint8_t drive_id) {
+    if (ext2.auto_mount(&boot_drive, drive_id) < 0) {
+        printf("\033[91m[fs] failed to auto-mount ext2 on drive %u\033[0m\n", drive_id);
+        return -1;
+    }
+
+    printf("\033[92m[fs] mounted %s at LBA %llu (block_size=%u)\033[0m\n",
+           ext2.name,
+           (unsigned long long)boot_drive.part_lba,
+           boot_drive.block_size);
+    return 0;
+}
+
 void kernel_main(void) {
     enable_sse2();
     sprintf("=======================================================\n\
@@ -360,8 +375,7 @@ Booting WindogeOS, much wow.\n\
     }
 
     init_syscalls();
-    extern mount_t boot_drive;
-    int please_work = dogefs.auto_mount(&boot_drive, 0);
+    int please_work = init_filesystem(0);
 
     if (please_work == 0) {
         printf("\033[96mMounted boot drive\n\033[0m");
@@ -369,29 +383,28 @@ Booting WindogeOS, much wow.\n\
         printf("\033[91mMount boot drive failed, try rebooting.\033[0m\n");
     }
 
-    printf("Testing kernel get_key()... press a key:\n");
-    char k = 0;
-    while ((k = xhci.hid->get_key()) == 0) {
-        __asm__ volatile("pause");
-    }
-    printf("Kernel got: '%c' (0x%x)\n", k, (uint8_t)k);
-
     char buf[32];
-    input("hi> ", buf, 64);
     fs.create("hi");
     fs.write("hi", (void*)"hi there\n", 11);
     fs.read("hi",buf,32);
     printf(buf);
+
     fs.mkdir("folder");
     fs.chdir("folder");
     fs.create("fish");
     fs.chdir("..");
-    pcspk.beep(500, 100);
 
+    char entries[32][EXT2_MAX_NAME + 1];
+    int n = ext2.list(&boot_drive, "/programs", entries, 32);
+    if (n >= 0) {
+        for (int i = 0; i < n; i++) {
+            printf("%s\n", entries[i]);
+        }
+    }
+    fs.chdir("programs");
+    if (!fs.exists("useless.elf")) {printf("shit\n");}
     run("/programs/useless.elf", 262144, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
-    sleep_ms(1000);
-    acpi.reboot();
     hcf();
 }

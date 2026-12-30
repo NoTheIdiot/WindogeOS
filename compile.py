@@ -3,6 +3,7 @@ import argparse
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 image_name = "WindogeOS-x86_64"
@@ -27,11 +28,15 @@ library_obj_dir = library_dir / "obj"
 libc_archive = library_obj_dir / "libc.a"
 limine_conf = Path("limine.conf")
 
+out_dir = Path("out")
+rootfs_stage_dir = out_dir / "rootfs"
+
 binaries_dir = Path("binaries")
 limine_bin = binaries_dir / "limine-binary"
 limine_bios_files = ["limine-bios.sys"]
 ovmf_fd = binaries_dir / "ovmf-code-x86_64.fd"
-dogefs_tool = shutil.which("dogefs") or shutil.which("mkfs.dogefs") or "dogefs"
+mkfs_ext2_tool = shutil.which("mkfs.ext2") or shutil.which("mke2fs") or "mkfs.ext2"
+debugfs_tool = shutil.which("debugfs") or "debugfs"
 
 cc = "clang"
 nasm = "nasm"
@@ -131,7 +136,8 @@ total_sectors = (img_size_mib * 1024 * 1024) // 512
 data_part_sectors = total_sectors - 34 - data_part_start
 data_part_end = data_part_start + data_part_sectors - 1
 data_part_offset = data_part_start * 512
-data_part_blocks = (data_part_sectors * 512) // 4096
+ext2_block_size = 4096
+data_part_blocks = (data_part_sectors * 512) // ext2_block_size
 
 qemu_machine = ["-M", "q35,pcspk-audiodev=snd0"]
 qemu_cpu = []
@@ -172,10 +178,10 @@ def collect_files(root: Path, exts: tuple[str, ...]) -> list[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file() and p.suffix in exts)
 
 
-def compile_files(files: list[Path], out_dir: Path, c_opts: list[str], asm_opts: list[str]) -> list[Path]:
+def compile_files(files: list[Path], obj_out_dir: Path, c_opts: list[str], asm_opts: list[str]) -> list[Path]:
     objs = []
     for src in files:
-        obj = out_dir / f"{src.as_posix().lstrip('/')}.o"
+        obj = obj_out_dir / f"{src.as_posix().lstrip('/')}.o"
         obj.parent.mkdir(parents=True, exist_ok=True)
         if src.suffix in (".c", ".S"):
             run([cc, *c_opts, "-c", src, "-o", obj])
@@ -291,6 +297,78 @@ def build_user() -> list[Path]:
     return built
 
 
+def stage_rootfs(pack_dir: Path | None) -> Path:
+    """Stage files into a temporary rootfs so everything in user/ lands in /programs."""
+    shutil.rmtree(rootfs_stage_dir, ignore_errors=True)
+    target_programs = rootfs_stage_dir / "programs"
+    target_programs.mkdir(parents=True, exist_ok=True)
+
+    if pack_dir and pack_dir.is_dir():
+        shutil.copytree(pack_dir, rootfs_stage_dir, dirs_exist_ok=True)
+        target_programs.mkdir(parents=True, exist_ok=True)
+
+    if user_dir.is_dir():
+        skip = {"bin", "obj", "headers", "lib", "include"}
+        for entry in sorted(user_dir.iterdir()):
+            if entry.name in skip or entry.name.startswith("."):
+                continue
+            dest = target_programs / entry.name
+            if entry.is_dir():
+                shutil.copytree(entry, dest, dirs_exist_ok=True)
+            elif entry.is_file():
+                shutil.copy2(entry, dest)
+
+    for bin_dir in (user_bin_dir, programs_bin_dir):
+        if bin_dir.is_dir():
+            for elf in sorted(bin_dir.iterdir()):
+                if elf.is_file():
+                    shutil.copy2(elf, target_programs / elf.name)
+
+    return rootfs_stage_dir
+
+
+def pack_ext2_partition(part_img: Path, staged_dir: Path, label: str, blocks: int):
+    """Format part_img as ext2 and populate it from staged_dir using debugfs."""
+    part_bytes = blocks * ext2_block_size
+    with open(part_img, "wb") as f:
+        f.truncate(part_bytes)
+
+    run([
+        mkfs_ext2_tool,
+        "-F",
+        "-r", "1",
+        "-b", str(ext2_block_size),
+        "-L", label[:16],
+        str(part_img),
+        str(blocks),
+    ])
+
+    script_lines: list[str] = []
+    for item in sorted(staged_dir.rglob("*")):
+        rel = item.relative_to(staged_dir).as_posix()
+        ext2_path = f"/{rel}"
+        if item.is_dir():
+            script_lines.append(f"mkdir {ext2_path}")
+        elif item.is_file():
+            script_lines.append(f"write {item} {ext2_path}")
+
+    if script_lines:
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".debugfs") as tf:
+            tf.write("\n".join(script_lines) + "\n")
+            script_path = Path(tf.name)
+        try:
+            run([debugfs_tool, "-w", "-f", str(script_path), str(part_img)])
+        finally:
+            script_path.unlink(missing_ok=True)
+
+
+def inject_partition(img_path: Path, part_img: Path, offset: int):
+    part_data = part_img.read_bytes()
+    with open(img_path, "r+b") as f:
+        f.seek(offset)
+        f.write(part_data)
+
+
 def build_img(linker: Path, label: str = "WINDOGE", pack_dir: Path | None = None) -> Path:
     require_file(limine_bin, "limine binary")
     require_file(limine_conf, "limine.conf")
@@ -298,6 +376,7 @@ def build_img(linker: Path, label: str = "WINDOGE", pack_dir: Path | None = None
 
     kbin = build_kernel(linker)
     build_user()
+    staged_dir = stage_rootfs(pack_dir)
 
     img_path = Path(f"{image_name}.img")
     with open(img_path, "wb") as f:
@@ -308,7 +387,7 @@ def build_img(linker: Path, label: str = "WINDOGE", pack_dir: Path | None = None
         "--clear",
         f"--new=1:{bios_part_start}:{bios_part_end}", "--typecode=1:EF02",
         f"--new=2:{boot_part_start}:{boot_part_end}", "--typecode=2:EF00",
-        f"--new=3:{data_part_start}:{data_part_end}", "--typecode=3:0700",
+        f"--new=3:{data_part_start}:{data_part_end}", "--typecode=3:8300",
         img_path,
     ])
     run([limine_bin, "bios-install", img_path])
@@ -320,16 +399,13 @@ def build_img(linker: Path, label: str = "WINDOGE", pack_dir: Path | None = None
     run(["mcopy", "-i", boot_img, limine_conf, bios_sys, "::/boot/limine"])
 
     if data_part_blocks > 0:
-        mkfs_cmd = [
-            dogefs_tool,
-            "--img", str(img_path),
-            "--blocks", str(data_part_blocks),
-            "--offset", str(data_part_offset),
-            "--label", label[:15],
-        ]
-        if pack_dir and pack_dir.is_dir():
-            mkfs_cmd.extend(["--pack", str(pack_dir)])
-        run(mkfs_cmd)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".ext2") as pf:
+            part_img = Path(pf.name)
+        try:
+            pack_ext2_partition(part_img, staged_dir, label=label, blocks=data_part_blocks)
+            inject_partition(img_path, part_img, data_part_offset)
+        finally:
+            part_img.unlink(missing_ok=True)
 
     return img_path
 
@@ -352,6 +428,7 @@ def clean(dist: bool = False):
         programs_obj_dir,
         programs_bin_dir,
         library_obj_dir,
+        rootfs_stage_dir,
         Path(f"{image_name}.img"),
         nvme_img_default,
         usb_img_default,
@@ -361,7 +438,7 @@ def clean(dist: bool = False):
         else:
             p.unlink(missing_ok=True)
     if dist:
-        shutil.rmtree("out", ignore_errors=True)
+        shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def run_check(checks: str | None) -> int:

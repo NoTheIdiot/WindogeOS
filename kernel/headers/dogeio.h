@@ -312,79 +312,132 @@ void pcie_write_32(uint8_t bus, uint8_t device, uint8_t function, uint16_t reg_o
 // exfat and vfs
 // exfat boot sector struct
 // unusually huge
+#define EXT2_SUPER_MAGIC   0xEF53u
+#define EXT2_ROOT_INO      2u
+#define EXT2_MAX_NAME      255u
+#define EXT2_DIRECT_BLOCKS 12u
 
-#define DOGEFS_SECTOR_SIZE       4096
-#define DOGEFS_BLOCK_SIZE        4096
-#define DOGEFS_SECTORS_PER_BLOCK (DOGEFS_BLOCK_SIZE / DOGEFS_SECTOR_SIZE)
-#define DOGEFS_ENTRIES_PER_BLOCK (DOGEFS_BLOCK_SIZE / sizeof(file_entry))       // 64 entries per block
-#define DOGEFS_FREE_SLOTS        (DOGEFS_BLOCK_SIZE / sizeof(free_block_entry)) // 256 free ranges per block
-#define DOGEFS_MAX_NAME          40
+#define EXT2_IFMT  0xF000u
+#define EXT2_IFREG 0x8000u
+#define EXT2_IFDIR 0x4000u
 
-typedef struct __attribute__((packed)) {
-    uint8_t  magic[12];           // 0x99 followed by "DOGEFS HUH\0"
-    uint16_t block_size;          // must be 4096
-    uint16_t reserved;            // 0 to keep total_blocks 8-byte aligned
-    uint64_t total_blocks;        // total 4KB blocks in partition
-    uint64_t free_tracking_block; // block index of free extent table
-    uint64_t root_block;          // block index of root directory
-    uint64_t next_free_block;     // hint for first free block
-    char     drive_name[16];      // volume label
-} drive_information;              // 64 bytes
+#define EXT2_FT_UNKNOWN  0u
+#define EXT2_FT_REG_FILE 1u
+#define EXT2_FT_DIR      2u
 
-enum {
-    FREE_ENTRY       = 0x00,
-    FILE_ENTRY       = 0x01,
-    FOLDER_ENTRY     = 0x02,
-    DIR_HEADER_ENTRY = 0x03,      // slot 0 of a directory block; start_block links to next folder block
-};
+#define SECTOR_SIZE     512u
+#define MAX_BLOCK_BYTES 4096u
 
 typedef struct __attribute__((packed)) {
-    uint8_t  type;                // FREE_ENTRY, FILE_ENTRY, FOLDER_ENTRY, or DIR_HEADER_ENTRY
-    uint8_t  flags;               // reserved for future attributes
-    uint16_t reserved;            // preserves alignment for 32/64-bit fields
-    uint32_t block_count;         // number of contiguous 4KB blocks
-    uint64_t start_block;         // first 4KB data block or child/next folder block
-    uint64_t size;                // file size in bytes
-    char     name[DOGEFS_MAX_NAME]; // NUL-terminated UTF-8 name (up to 39 chars)
-} file_entry;                     // 64 bytes (64 entries per 4096B block)
+    uint32_t inodes_count;
+    uint32_t blocks_count;
+    uint32_t r_blocks_count;
+    uint32_t free_blocks_count;
+    uint32_t free_inodes_count;
+    uint32_t first_data_block;
+    uint32_t log_block_size;
+    uint32_t log_frag_size;
+    uint32_t blocks_per_group;
+    uint32_t frags_per_group;
+    uint32_t inodes_per_group;
+    uint32_t mtime;
+    uint32_t wtime;
+    uint16_t mnt_count;
+    uint16_t max_mnt_count;
+    uint16_t magic;
+    uint16_t state;
+    uint16_t errors;
+    uint16_t minor_rev_level;
+    uint32_t lastcheck;
+    uint32_t checkinterval;
+    uint32_t creator_os;
+    uint32_t rev_level;
+    uint16_t def_resuid;
+    uint16_t def_resgid;
+    uint32_t first_ino;
+    uint16_t inode_size;
+    uint16_t block_group_nr;
+    uint32_t feature_compat;
+    uint32_t feature_incompat;
+    uint32_t feature_ro_compat;
+    uint8_t  uuid[16];
+    char     volume_name[16];
+    char     last_mounted[64];
+    uint32_t algo_bitmap;
+    uint8_t  pad[820];
+} ext2_superblock_t;
 
 typedef struct __attribute__((packed)) {
-    uint64_t start_block;         // first free 4KB block in range
-    uint64_t block_count;         // number of contiguous free blocks (0 = unused slot)
-} free_block_entry;               // 16 bytes (256 ranges per 4096B block)
+    uint32_t block_bitmap;
+    uint32_t inode_bitmap;
+    uint32_t inode_table;
+    uint16_t free_blocks_count;
+    uint16_t free_inodes_count;
+    uint16_t used_dirs_count;
+    uint16_t pad;
+    uint8_t  reserved[12];
+} ext2_group_desc_t;
 
-// Enforce on-disk struct sizes at compile time
-_Static_assert(sizeof(drive_information) == 64, "drive_information must be 64 bytes");
-_Static_assert(sizeof(file_entry)        == 64, "file_entry must be 64 bytes");
-_Static_assert(sizeof(free_block_entry)  == 16, "free_block_entry must be 16 bytes");
+typedef struct __attribute__((packed)) {
+    uint16_t mode;
+    uint16_t uid;
+    uint32_t size;
+    uint32_t atime;
+    uint32_t ctime;
+    uint32_t mtime;
+    uint32_t dtime;
+    uint16_t gid;
+    uint16_t links_count;
+    uint32_t blocks;
+    uint32_t flags;
+    uint32_t osd1;
+    uint32_t block[15];
+    uint32_t generation;
+    uint32_t file_acl;
+    uint32_t dir_acl;
+    uint32_t faddr;
+    uint8_t  osd2[12];
+} ext2_inode_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t inode;
+    uint16_t rec_len;
+    uint8_t  name_len;
+    uint8_t  file_type;
+    char     name[EXT2_MAX_NAME];
+} ext2_dir_entry_t;
 
 typedef struct {
-    int               mounted;
+    uint8_t           mounted;
     uint8_t           drive_id;
-    uint64_t          lba;
-    drive_information info;
-    uint8_t           scratch[DOGEFS_BLOCK_SIZE]; // shared 4KB bounce buffer to avoid stack pressure
-} mount_t;
+    uint64_t          part_lba;
+    uint32_t          block_size;
+    uint32_t          inode_size;
+    uint32_t          group_count;
+    uint32_t          bgd_block;
+    ext2_superblock_t sb;
+} ext2_fs_t;
 
 typedef struct {
-    mount_t   *mnt;
-    uint64_t   dir_block;         // directory block containing this entry
-    uint32_t   dir_slot;          // slot index (1..63) within dir_block
-    file_entry entry;             // cached directory entry
-} dogefs_file_t;
+    ext2_fs_t   *fs;
+    uint32_t     ino;
+    ext2_inode_t inode;
+} ext2_file_t;
+
 typedef struct {
     const char *name;
-    int     (*mount)(mount_t *mnt, uint8_t drive_id, uint64_t part_lba);
-    int     (*auto_mount)(mount_t *mnt, uint8_t drive_id);
-    int     (*open)(mount_t *mnt, const char *path, int create_if_missing, dogefs_file_t **out_file);
-    int64_t (*read)(dogefs_file_t *file, uint64_t offset, void *buf, uint64_t len);
-    int64_t (*write)(dogefs_file_t *file, uint64_t offset, const void *buf, uint64_t len);
-    int     (*close)(dogefs_file_t *file);
-    int     (*mkdir)(mount_t *mnt, const char *path);
-    int     (*unlink)(mount_t *mnt, const char *path);
-} dogefs_vtable_t;
+    int (*mount)(ext2_fs_t *fs, uint8_t drive_id, uint64_t part_lba);
+    int (*auto_mount)(ext2_fs_t *fs, uint8_t drive_id);
+    int (*open)(ext2_fs_t *fs, const char *path, ext2_file_t *out_file);
+    int (*create)(ext2_fs_t *fs, const char *path, ext2_file_t *out_file);
+    int64_t (*read)(ext2_file_t *f, uint64_t offset, void *buf, uint64_t len);
+    int64_t (*write)(ext2_file_t *f, uint64_t offset, const void *buf, uint64_t len);
+    int (*mkdir)(ext2_fs_t *fs, const char *path);
+    int (*unlink)(ext2_fs_t *fs, const char *path);
+    int (*list)(ext2_fs_t *fs, const char *path, char out_names[][EXT2_MAX_NAME + 1], size_t max_names);
+} ext2_vtable_t;
 
-extern const dogefs_vtable_t dogefs;
+extern const ext2_vtable_t ext2;
 
 typedef struct {
     int (*create)(char* filename);

@@ -102,6 +102,25 @@ char *strchr(const char *s, int c) {
     return (char *)s;
 }
 
+char *strrchr(const char *str, int c) {
+    if (!str) return NULL;
+    const char *last = NULL;
+    unsigned char target = (unsigned char)c;
+
+    while (*str != '\0') {
+        if ((unsigned char)*str == target) {
+            last = str;
+        }
+        str++;
+    }
+
+    if (target == '\0') {
+        return (char *)str;
+    }
+
+    return (char *)last;
+}
+
 int strcmp(const char *a, const char *b) {
     size_t pos = 0;
     while (a[pos] != '\0' && b[pos] != '\0') {

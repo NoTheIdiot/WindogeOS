@@ -12,6 +12,7 @@ int memcmp(const void *s1, const void *s2, size_t n);
 bool startswith(const char *str, const char *prefix);
 void memzero(void *ptr, size_t size);
 
+char *strrchr(const char *str, int c);
 char *strcat(char *dest, const char *src);
 char *strchr(const char *str, int c);
 int strcmp(const char *str1, const char *str2);
