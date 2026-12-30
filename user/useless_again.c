@@ -3,6 +3,6 @@
 
 void _start(void) {
     printf("wow such doge very WindogeOS\n");
-    root_proc(PROC_EXIT);
+    proccess.exit();
     while (1);
 }
