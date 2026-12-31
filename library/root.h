@@ -22,6 +22,10 @@ enum {
     FS_WRITE = 2,
     FS_CREATE = 3,
     FS_DELETE = 4,
+    FS_OVERWRITE = 5,
+    FS_MKDIR = 6,
+    FS_CHDIR = 7,
+    FS_MOUNT = 8,
 };
 
 enum {
@@ -264,6 +268,18 @@ static inline uint64_t root_fs(uint32_t opcode, ...) {
         case FS_DELETE: {
             char* filename = va_arg(args, char*);
             ret = syscall_2(FS, FS_DELETE, (uint64_t)filename);
+            break;
+        }
+
+        case FS_CHDIR: {
+            char* filename = va_arg(args, char*);
+            ret = syscall_2(FS, FS_CHDIR, (uint64_t)filename);
+            break;
+        }
+
+        case FS_MKDIR: {
+            char* filename = va_arg(args, char*);
+            ret = syscall_2(FS, FS_MKDIR, (uint64_t)filename);
             break;
         }
 
