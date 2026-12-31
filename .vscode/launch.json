@@ -1,0 +1,23 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run WindogeOS",
+      "type": "qemudbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/WindogeOS-x86_64.img",
+      "cwd": "${workspaceFolder}",
+      "architeture": "x86_64",
+      "stopAtEntry": false,
+      "debuggerServerAddress": "localhost:1234",
+      "embeddedDisplay": true,
+      "drives": [
+        {
+          "file": "${workspaceFolder}/WindogeOS-x86_64.img",
+          "format": "raw",
+          "interface": "ide"
+        }
+      ]
+    }
+  ]
+}
