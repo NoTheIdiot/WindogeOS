@@ -322,6 +322,47 @@ int init_filesystem(uint8_t drive_id) {
     return 0;
 }
 
+int test_e1000e(void) {
+    int fails = 0;
+
+    int rc = e1000e.init();
+    printf("[e1000e] init -> %d\n", rc);
+    if (rc != 0) fails++;
+
+    uint8_t dummy[16] = {0};
+    int bad_ptr = e1000e.send(NULL, 16);
+    int bad_len = e1000e.send(dummy, 0);
+    printf("[e1000e] send(NULL) -> %d, send(0) -> %d\n", bad_ptr, bad_len);
+    if (bad_ptr >= 0 || bad_len >= 0) fails++;
+
+    uint8_t tx[60] = {
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0x52, 0x54, 0x00, 0x12, 0x34, 0x56,
+        0x08, 0x06,
+        0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01,
+        0x52, 0x54, 0x00, 0x12, 0x34, 0x56,
+        10, 0, 2, 15,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        10, 0, 2, 2
+    };
+    int sent = e1000e.send(tx, sizeof(tx));
+    printf("[e1000e] send(arp) -> %d\n", sent);
+    if (sent < 0) fails++;
+
+    uint8_t rx[1518];
+    int rx_len = 0;
+    for (volatile int i = 0; i < 1000000; i++) {
+        rx_len = e1000e.get(rx, sizeof(rx));
+        if (rx_len > 0) break;
+    }
+    printf("[e1000e] get(rx) -> %d\n", rx_len);
+    if (rx_len <= 0) fails++;
+
+    printf("[e1000e] %s (%d failures)\n", fails == 0 ? "PASS" : "FAIL", fails);
+    return fails;
+}
+
+
 void kernel_main(void) {
     enable_sse2();
     sprintf("=======================================================\n\
@@ -373,6 +414,13 @@ Booting WindogeOS, much wow.\n\
     if (xhci.hid->init_keyboard() == -1) {
         printf("\033[91mKeyboard unable to be initialized.\033[0m\n");
     }
+
+    //int please_work_e1000 = e1000e.init();
+    //if (please_work_e1000 == 0) {
+        //printf("Yay networking works\n");
+
+        test_e1000e();
+    //}
 
     init_syscalls();
     int please_work = init_filesystem(0);

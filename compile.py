@@ -153,6 +153,10 @@ qemu_devices = [
     "-device", "usb-kbd",
     "-device", "usb-mouse",
 ]
+qemu_net_default = [
+    "-netdev", "user,id=net0",
+    "-device", "e1000e,netdev=net0",
+]
 qemu_extra = [
     "-audiodev", "sdl,id=snd0",
     "-m", "6M",
@@ -459,6 +463,16 @@ def disk_arg(flag_path: Path | None, default_path: Path, dev_name: str, dev_type
     return ["-drive", f"id={dev_name},file={target},if=none,format=raw", "-device", f"{dev_type},drive={dev_name},{extra}"]
 
 
+def net_arg(net_mode: str, netdev_spec: str | None) -> list[str]:
+    if net_mode == "none":
+        return []
+    if netdev_spec:
+        return ["-netdev", netdev_spec, "-device", "e1000e,netdev=net0"]
+    if net_mode == "tap":
+        return ["-netdev", "tap,id=net0,script=no,downscript=no", "-device", "e1000e,netdev=net0"]
+    return list(qemu_net_default)
+
+
 def clean(dist: bool = False):
     for p in (
         obj_dir,
@@ -513,6 +527,8 @@ def main():
     parser.add_argument("--nvme-disk", type=Path, default=None)
     parser.add_argument("--usb", action="store_true")
     parser.add_argument("--usb-disk", type=Path, default=None)
+    parser.add_argument("--net", choices=["user", "tap", "none"], default="user")
+    parser.add_argument("--netdev", default=None, help="Custom -netdev spec using id=net0, e.g. 'user,id=net0,hostfwd=tcp::2222-:22'")
     args = parser.parse_args()
 
     img_path = Path(f"{image_name}.img")
@@ -535,6 +551,7 @@ def main():
             "-drive", f"id=disk,file={img_path},if=none,format=raw",
             "-device", "ide-hd,drive=disk,bus=ide.0",
             *qemu_flags,
+            *net_arg(args.net, args.netdev),
             *extra_drives,
         ]
         if args.target == "run-uefi":

@@ -1004,4 +1004,12 @@ typedef struct {
 
 extern const pcspk_driver_t pcspk;
 
+typedef struct {
+    int (*init)(void);  // init the networking card
+    int (*send)(const void* data, uint16_t len);
+    int (*get)(void *out_len, uint16_t max_len);
+} network_card_vtable;
+
+extern const network_card_vtable e1000e;
+
 #endif

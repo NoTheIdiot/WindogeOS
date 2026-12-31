@@ -241,7 +241,7 @@ int e1000e_init(void) {
 }
 
 int e1000e_send(const void *data, uint16_t len) {
-    if (!mmio_base || len > PKT_BUF_SIZE) return -1;
+    if (!mmio_base || !data || len == 0 || len > PKT_BUF_SIZE) return -1;
 
     e1000_tx_desc_t *desc = &tx_ring[tx_cur];
     while (!(desc->status & TXD_STAT_DD)) {
@@ -263,8 +263,8 @@ int e1000e_send(const void *data, uint16_t len) {
     return 0;
 }
 
-int e1000e_poll_recv(void *out_buf, uint16_t max_len) {
-    if (!mmio_base) return -1;
+int e1000e_get(void *out_buf, uint16_t max_len) {
+    if (!mmio_base || !out_buf || max_len == 0) return -1;
 
     io_barrier();
     e1000_rx_desc_t *desc = &rx_ring[rx_cur];
@@ -288,3 +288,9 @@ int e1000e_poll_recv(void *out_buf, uint16_t max_len) {
     reg_write(REG_RDT, old_cur);
     return (int)len;
 }
+
+const network_card_vtable e1000e = {
+    .init = e1000e_init,
+    .send = e1000e_send,
+    .get = e1000e_get,
+};
