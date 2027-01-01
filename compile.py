@@ -159,7 +159,7 @@ qemu_net_default = [
 ]
 qemu_extra = [
     "-audiodev", "sdl,id=snd0",
-    "-m", "6M",
+    "-m", "4M",
     "-serial", "stdio",
     "-d", "cpu_reset,guest_errors",
     "-D", "qemu.log",
