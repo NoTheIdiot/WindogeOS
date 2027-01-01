@@ -231,6 +231,44 @@ void clear(void) {
     term_present();
 }
 
+void fb_draw_pixel(uint32_t x, uint32_t y, uint32_t color) {
+    struct limine_framebuffer *fb = get_fb();
+    if (!fb || !fb->address || fb->bpp != 32) return;
+    if (x >= fb->width || y >= fb->height) return;
+    uint32_t *pixels = (uint32_t *)fb->address;
+    uint64_t pitch32 = fb->pitch / 4;
+    pixels[y * pitch32 + x] = color;
+}
+
+void fb_draw_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
+    struct limine_framebuffer *fb = get_fb();
+    if (!fb || w == 0 || h == 0) return;
+    uint64_t x2 = (uint64_t)x + w;
+    uint64_t y2 = (uint64_t)y + h;
+    if (x2 > fb->width) x2 = fb->width;
+    if (y2 > fb->height) y2 = fb->height;
+    for (uint64_t py = y; py < y2; py++) {
+        for (uint64_t px = x; px < x2; px++) {
+            fb_draw_pixel((uint32_t)px, (uint32_t)py, color);
+        }
+    }
+}
+
+uint64_t fb_width(void) {
+    struct limine_framebuffer *fb = get_fb();
+    return fb ? fb->width : 0;
+}
+
+uint64_t fb_height(void) {
+    struct limine_framebuffer *fb = get_fb();
+    return fb ? fb->height : 0;
+}
+
+uint16_t fb_bpp(void) {
+    struct limine_framebuffer *fb = get_fb();
+    return fb ? fb->bpp : 0;
+}
+
 void set_font(const uint8_t *font) {
     if (font != NULL) {
         current_font = font;
@@ -241,6 +279,13 @@ void set_font(const uint8_t *font) {
 void set_default_text_color(uint32_t color) {
     default_text_color = color;
     text_color = color;
+}
+
+void set_cursor(uint32_t x, uint32_t y) {
+    if (x >= term_cols) x = term_cols ? term_cols - 1 : 0;
+    if (y >= term_rows) y = term_rows ? term_rows - 1 : 0;
+    cursor_x = x;
+    cursor_y = y;
 }
 
 void putchar_at(char c, uint32_t x, uint32_t y) {

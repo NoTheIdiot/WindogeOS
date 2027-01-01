@@ -27,6 +27,7 @@ enum {
     FS_MKDIR = 6,
     FS_CHDIR = 7,
     FS_MOUNT = 8,
+    FS_EXISTS = 9,
 };
 
 enum {
@@ -40,12 +41,19 @@ enum {
 enum {
     TEXT_PUTCHAR = 1,
     TEXT_INPUT = 2,
+    TEXT_CLEAR = 3,
+    TEXT_SET_CURSOR = 4,
+    TEXT_DRAW_PIXEL = 5,
+    TEXT_DRAW_RECT = 6,
+    TEXT_GET_FB_INFO = 7,
 };
 
 enum {
     UTIL_SLEEPMS = 1,
     UTIL_SHUTDOWN = 2,
     UTIL_REBOOT = 3,
+    UTIL_GETTIME = 4,
+    UTIL_GETDATE = 5,
 };
 
 enum {
@@ -231,6 +239,37 @@ static inline uint64_t root_text(uint32_t opcode, ...) {
             ret = syscall_4(TEXT, TEXT_INPUT, (uint64_t)prompt, (uint64_t)buffer, (uint64_t)max);
             break;
         }
+        case TEXT_CLEAR: {
+            ret = syscall_1(TEXT, TEXT_CLEAR);
+            break;
+        }
+        case TEXT_SET_CURSOR: {
+            uint32_t x = va_arg(args, uint32_t);
+            uint32_t y = va_arg(args, uint32_t);
+            ret = syscall_3(TEXT, TEXT_SET_CURSOR, x, y);
+            break;
+        }
+        case TEXT_DRAW_PIXEL: {
+            uint32_t x = va_arg(args, uint32_t);
+            uint32_t y = va_arg(args, uint32_t);
+            uint32_t color = va_arg(args, uint32_t);
+            ret = syscall_4(TEXT, TEXT_DRAW_PIXEL, x, y, color);
+            break;
+        }
+        case TEXT_DRAW_RECT: {
+            uint32_t x = va_arg(args, uint32_t);
+            uint32_t y = va_arg(args, uint32_t);
+            uint32_t w = va_arg(args, uint32_t);
+            uint32_t h = va_arg(args, uint32_t);
+            uint32_t color = va_arg(args, uint32_t);
+            ret = syscall_6(TEXT, TEXT_DRAW_RECT, x, y, w, h, color);
+            break;
+        }
+        case TEXT_GET_FB_INFO: {
+            void* info = va_arg(args, void*);
+            ret = syscall_2(TEXT, TEXT_GET_FB_INFO, (uint64_t)info);
+            break;
+        }
 
         default:
             break;
@@ -259,6 +298,16 @@ static inline uint64_t root_util(uint32_t opcode, ...) {
 
         case UTIL_REBOOT: {
             ret = syscall_1(UTIL, UTIL_REBOOT);
+            break;
+        }
+        case UTIL_GETTIME: {
+            void* time = va_arg(args, void*);
+            ret = syscall_2(UTIL, UTIL_GETTIME, (uint64_t)time);
+            break;
+        }
+        case UTIL_GETDATE: {
+            void* date = va_arg(args, void*);
+            ret = syscall_2(UTIL, UTIL_GETDATE, (uint64_t)date);
             break;
         }
     }
@@ -309,6 +358,11 @@ static inline uint64_t root_fs(uint32_t opcode, ...) {
         case FS_MKDIR: {
             char* filename = va_arg(args, char*);
             ret = syscall_2(FS, FS_MKDIR, (uint64_t)filename);
+            break;
+        }
+        case FS_EXISTS: {
+            char* filename = va_arg(args, char*);
+            ret = syscall_2(FS, FS_EXISTS, (uint64_t)filename);
             break;
         }
 

@@ -16,6 +16,33 @@ static inline uint64_t syscall_text(syscall_regs_t* regs) {
             putchar(text);
             return 0;
         }
+        case TEXT_CLEAR: {
+            clear();
+            return 0;
+        }
+        case TEXT_SET_CURSOR: {
+            set_cursor((uint32_t)regs->rsi, (uint32_t)regs->rdx);
+            return 0;
+        }
+        case TEXT_DRAW_PIXEL: {
+            fb_draw_pixel((uint32_t)regs->rsi, (uint32_t)regs->rdx,
+                          (uint32_t)regs->r10);
+            return 0;
+        }
+        case TEXT_DRAW_RECT: {
+            fb_draw_rect((uint32_t)regs->rsi, (uint32_t)regs->rdx,
+                         (uint32_t)regs->rcx, (uint32_t)regs->r10,
+                         (uint32_t)regs->r8);
+            return 0;
+        }
+        case TEXT_GET_FB_INFO: {
+            struct fb_info {
+                uint64_t width;
+                uint64_t height;
+                uint16_t bpp;
+            } info = {fb_width(), fb_height(), fb_bpp()};
+            return copy_to_user((void*)regs->rsi, &info, sizeof(info)) ? 0 : (uint64_t)-3;
+        }
 
         case TEXT_INPUT: {
             char* prompt_addr = (char*)regs->rsi;

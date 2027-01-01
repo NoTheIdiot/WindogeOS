@@ -201,6 +201,15 @@ static inline uint64_t syscall_fs(syscall_regs_t* regs) {
             return ret;
         }
 
+        case FS_EXISTS: {
+            char* filename_addr = (char*)regs->rsi;
+            char filename[256];
+            if (!copy_str_from_user(filename, filename_addr, sizeof(filename))) {
+                return (uint64_t)-3;
+            }
+            return fs.exists(filename) ? 1 : 0;
+        }
+
         default: {
             sprintf("\033[93m[sc:fs] unknown op=%u (rdi=%llu)\033[0m\n",
                     op, (unsigned long long)regs->rdi);

@@ -97,6 +97,35 @@ void wait(uint64_t ms) {
     root_util(UTIL_SLEEPMS, ms);
 }
 
+static void gfx_clear(void) {
+    root_text(TEXT_CLEAR);
+}
+
+static void gfx_set_cursor(uint32_t x, uint32_t y) {
+    root_text(TEXT_SET_CURSOR, x, y);
+}
+
+static void gfx_pixel(uint32_t x, uint32_t y, uint32_t color) {
+    root_text(TEXT_DRAW_PIXEL, x, y, color);
+}
+
+static void gfx_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color) {
+    root_text(TEXT_DRAW_RECT, x, y, w, h, color);
+}
+
+static int gfx_info(fb_info_t *out) {
+    if (!out) return -1;
+    return (int)root_text(TEXT_GET_FB_INFO, out);
+}
+
+const gfx_vtable gfx = {
+    .clear = gfx_clear,
+    .set_cursor = gfx_set_cursor,
+    .pixel = gfx_pixel,
+    .rect = gfx_rect,
+    .info = gfx_info,
+};
+
 int dns_resolve(char *host, uint8_t ip[4]) {
     return (int)root_net(NET_DNS_RESOLVE, host, ip);
 }
@@ -146,11 +175,53 @@ int fs_delete(char* filename) {
     return (int)root_fs(FS_DELETE, filename);
 }
 
+int fs_mkdir(char* filename) {
+    return (int)root_fs(FS_MKDIR, filename);
+}
+
+int fs_chdir(char* filename) {
+    return (int)root_fs(FS_CHDIR, filename);
+}
+
+int fs_exists(char* filename) {
+    return (int)root_fs(FS_EXISTS, filename);
+}
+
 const fs_vtable fs = {
     .read = fs_read,
     .write = fs_write,
     .create = fs_create,
     .delete = fs_delete,
+    .mkdir = fs_mkdir,
+    .chdir = fs_chdir,
+    .exists = fs_exists,
+};
+
+static int time_get(time_data_t *out) {
+    if (!out) return -1;
+    return (int)root_util(UTIL_GETTIME, out);
+}
+
+const time_vtable time = {
+    .get = time_get,
+};
+
+static void system_sleep(uint64_t ms) {
+    wait(ms);
+}
+
+static void system_shutdown(void) {
+    root_util(UTIL_SHUTDOWN);
+}
+
+static void system_reboot(void) {
+    root_util(UTIL_REBOOT);
+}
+
+const system_vtable system = {
+    .sleep = system_sleep,
+    .shutdown = system_shutdown,
+    .reboot = system_reboot,
 };
 
 // process

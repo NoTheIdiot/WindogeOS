@@ -18,6 +18,7 @@ enum {
     FS_MKDIR = 6,
     FS_CHDIR = 7,
     FS_MOUNT = 8,
+    FS_EXISTS = 9,
 };
 
 enum {
@@ -32,6 +33,11 @@ enum {
 enum {
     TEXT_PUTCHAR = 1,
     TEXT_INPUT = 2,
+    TEXT_CLEAR = 3,
+    TEXT_SET_CURSOR = 4,
+    TEXT_DRAW_PIXEL = 5,
+    TEXT_DRAW_RECT = 6,
+    TEXT_GET_FB_INFO = 7,
 };
 
 enum {
