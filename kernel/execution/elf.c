@@ -7,8 +7,9 @@
 #include "scheduler.h"
 
 extern void __attribute__((noreturn)) isr_resume_frame(void* frame);
-extern void scheduler_suspend(void);
-extern void scheduler_resume(void);
+extern void scheduler_snapshot(process_t **queue_out, process_t **current_out);
+extern void scheduler_clear_for_direct_run(void);
+extern void scheduler_restore(process_t *queue, process_t *current);
 
 #define EI_MAG0     0
 #define EI_MAG1     1
@@ -522,16 +523,23 @@ int run(char* filename, size_t size, int argc, char** argv) {
             (unsigned long long)child_pml4,
             (unsigned long long)entry);
 
+    process_t* old_queue = NULL;
+    process_t* old_current = NULL;
+    scheduler_snapshot(&old_queue, &old_current);
+    scheduler_clear_for_direct_run();
+
     process_t* task = scheduler_add(child_pml4, entry, user_rsp,
                                     (uint64_t)safe_argc, argv_user);
     if (!task) {
         set_cr3(prev_pml4);
+        scheduler_restore(old_queue, old_current);
         return -1;
     }
     current_proc = task;
     set_cr3(child_pml4);
     to_userland_ring3_args(entry, user_rsp, (uint64_t)safe_argc, argv_user);
     set_cr3(prev_pml4);
+    scheduler_restore(old_queue, old_current);
     sprintf("[elf] returned from direct run, restored CR3=0x%llx\n", (unsigned long long)prev_pml4);
     return 0;
 }

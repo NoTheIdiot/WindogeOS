@@ -4,8 +4,6 @@
 
 static process_t tasks[MAX_TASKS];
 static process_t* run_queue;
-static bool scheduler_suspended;
-static bool scheduler_entered_from_direct;
 static int next_pid = 1;
 
 extern process_t* current_proc;
@@ -66,25 +64,6 @@ int scheduler_getpid(void) {
 }
 
 scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame) {
-    if (scheduler_suspended) {
-        return frame;
-    }
-    if (scheduler_entered_from_direct) {
-        if (!current_proc || current_proc->next == current_proc) {
-            if (current_proc) {
-                current_proc->frame = *frame;
-                return &current_proc->frame;
-            }
-            return frame;
-        }
-    } else if (current_proc && current_proc->active &&
-               frame->cs & 3ULL) {
-        if (current_proc->next == current_proc) {
-            scheduler_entered_from_direct = true;
-            set_cr3(current_proc->pml4);
-            return &current_proc->frame;
-        }
-    }
     if (!current_proc || current_proc->next == current_proc) {
         return frame;
     }
@@ -119,21 +98,6 @@ process_t* scheduler_yield_to_next(void) {
     return current_proc;
 }
 
-void scheduler_suspend(void) {
-    scheduler_suspended = true;
-}
-
-void scheduler_resume(void) {
-    scheduler_suspended = false;
-    if (!current_proc && run_queue) {
-        current_proc = run_queue;
-    }
-}
-
-bool scheduler_is_suspended(void) {
-    return scheduler_suspended;
-}
-
 process_t* scheduler_exit_current(int exit_code) {
     if (!current_proc) {
         return NULL;
@@ -146,7 +110,6 @@ process_t* scheduler_exit_current(int exit_code) {
     if (victim->next == victim) {
         run_queue = NULL;
         current_proc = NULL;
-        scheduler_entered_from_direct = false;
         return NULL;
     }
 
@@ -160,4 +123,19 @@ process_t* scheduler_exit_current(int exit_code) {
     }
     current_proc = victim->next;
     return current_proc;
+}
+
+void scheduler_snapshot(process_t **queue_out, process_t **current_out) {
+    if (queue_out) *queue_out = run_queue;
+    if (current_out) *current_out = current_proc;
+}
+
+void scheduler_clear_for_direct_run(void) {
+    run_queue = NULL;
+    current_proc = NULL;
+}
+
+void scheduler_restore(process_t *queue, process_t *current) {
+    run_queue = queue;
+    current_proc = current;
 }

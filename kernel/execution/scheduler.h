@@ -39,8 +39,8 @@ scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame);
 process_t* scheduler_exit_current(int exit_code);
 void scheduler_yield(void);
 process_t* scheduler_yield_to_next(void);
-void scheduler_suspend(void);
-void scheduler_resume(void);
-bool scheduler_is_suspended(void);
+void scheduler_snapshot(process_t **queue_out, process_t **current_out);
+void scheduler_clear_for_direct_run(void);
+void scheduler_restore(process_t *queue, process_t *current);
 
 #endif

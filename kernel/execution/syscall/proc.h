@@ -79,11 +79,6 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
         }
 
         case PROC_YIELD: {
-            if (scheduler_is_suspended()) {
-                sprintf("\033[93m[MULTITASK] direct proc.yield pid=%d\033[0m\n",
-                        scheduler_getpid());
-                return 0;
-            }
             if (current_proc) {
                 scheduler_frame_t* frame = &current_proc->frame;
                 frame->r15 = regs->r15;
@@ -122,12 +117,10 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
             int exit_code = 0;
             sprintf("\033[92m[MULTITASK] proc.exit pid=%d code=%d\033[0m\n",
                     scheduler_getpid(), exit_code);
-            if (!scheduler_is_suspended()) {
-                process_t* next = scheduler_exit_current(exit_code);
-                if (next) {
-                    set_cr3(next->pml4);
-                    isr_resume_frame(&next->frame);
-                }
+            process_t* next = scheduler_exit_current(exit_code);
+            if (next) {
+                set_cr3(next->pml4);
+                isr_resume_frame(&next->frame);
             }
             syscall_exit_to_launcher();
             __builtin_unreachable();
