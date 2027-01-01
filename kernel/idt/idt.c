@@ -1,5 +1,6 @@
 // the damn idt, to catch stuff
 #include <dogeio.h>
+#include "../execution/scheduler.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <bool.h>
@@ -48,6 +49,7 @@ extern uint64_t isr_stub_table[IDT_STUB_COUNT];
 extern void idt_load(const idtr_t *idtr_ptr);
 extern void apic_tick(void);
 extern void apic_record_tick(void);
+extern scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame);
 
 void idt_set_gate(uint8_t vector, uint64_t handler, uint8_t ist, uint8_t flags) {
     idt[vector].offset1         = (uint16_t)(handler & 0xFFFFULL);
@@ -111,8 +113,7 @@ interrupt_frame_t *isr_common_handler(interrupt_frame_t *frame) {
 
     if (frame->vector == 32) {
         apic_tick();
-        apic_record_tick();
-        return frame;
+        return (interrupt_frame_t*)scheduler_tick((scheduler_frame_t*)frame);
     }
 
     if (frame->vector >= 33 && frame->vector < 48) {

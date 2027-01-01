@@ -21,6 +21,9 @@ extern const fs_vtable fs;
 
 typedef struct {
     void (*start)(char* program, size_t size, int argc, char** argv);
+    int (*create)(char* program, size_t size, int argc, char** argv);
+    int (*getpid)(void);
+    void (*yield)(void);
     void (*exit)(void);
 } proc_vtable;
 

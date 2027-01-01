@@ -23,6 +23,8 @@ enum {
     PROC_EXIT = 1,
     PROC_RUN  = 2,
     PROC_CREATE = 3,    // this one creates a task that runs alonside it
+    PROC_GETPID = 4,
+    PROC_YIELD = 5,
 };
 
 // what else am i supposed to put here?

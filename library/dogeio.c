@@ -130,11 +130,26 @@ void start_process(char* program, size_t size, int argc, char** argv) {
     root_proc(PROC_RUN, program, size, argc, argv);
 }
 
+int create_process(char* program, size_t size, int argc, char** argv) {
+    return (int)root_proc(PROC_CREATE, program, size, argc, argv);
+}
+
+int getpid(void) {
+    return (int)root_proc(PROC_GETPID);
+}
+
+void yield(void) {
+    root_proc(PROC_YIELD);
+}
+
 void exit(void) {
     root_proc(PROC_EXIT);
 }
 
 const proc_vtable proccess = {
     .start = start_process,
+    .create = create_process,
+    .getpid = getpid,
+    .yield = yield,
     .exit = exit,
 };

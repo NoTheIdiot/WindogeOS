@@ -46,7 +46,7 @@ static void run_line(char *raw) {
     }
 }
 
-void start(void) {
+void _start(void) {
     char buf[2048];
     memset(buf, 0, sizeof(buf));
 

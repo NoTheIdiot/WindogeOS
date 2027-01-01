@@ -31,6 +31,9 @@ enum {
 enum {
     PROC_EXIT = 1,
     PROC_RUN  = 2,
+    PROC_CREATE = 3,
+    PROC_GETPID = 4,
+    PROC_YIELD = 5,
 };
 
 enum {
@@ -173,6 +176,23 @@ static inline uint64_t root_proc(uint32_t opcode, ...) {
             char** argv = va_arg(args, char**);
 
             ret = syscall_5(PROC, PROC_RUN, (uint64_t)file, (uint64_t)size, (uint64_t)argc, (uint64_t)argv);
+            break;
+        }
+        case PROC_CREATE: {
+            char* file = va_arg(args, char*);
+            size_t size = va_arg(args, size_t);
+            int argc = va_arg(args, int);
+            char** argv = va_arg(args, char**);
+
+            ret = syscall_5(PROC, PROC_CREATE, (uint64_t)file, (uint64_t)size, (uint64_t)argc, (uint64_t)argv);
+            break;
+        }
+        case PROC_GETPID: {
+            ret = syscall_1(PROC, PROC_GETPID);
+            break;
+        }
+        case PROC_YIELD: {
+            ret = syscall_1(PROC, PROC_YIELD);
             break;
         }
         default:

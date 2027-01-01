@@ -4,6 +4,7 @@
 #include <string.h>
 #include <bool.h>
 #include <io.h>
+#include "scheduler.h"
 
 #define EI_MAG0     0
 #define EI_MAG1     1
@@ -512,13 +513,27 @@ int run(char* filename, size_t size, int argc, char** argv) {
     }
 
     uintptr_t prev_pml4 = get_cr3();
+    bool first_task = !scheduler_has_tasks();
     sprintf("[elf] switching CR3 0x%llx -> 0x%llx and jumping to entry=0x%llx\n",
             (unsigned long long)prev_pml4,
             (unsigned long long)child_pml4,
             (unsigned long long)entry);
 
-    set_cr3(child_pml4);
-    to_userland_ring3_args(entry, user_rsp, (uint64_t)safe_argc, argv_user);
+    process_t* task = scheduler_add(child_pml4, entry, user_rsp,
+                                    (uint64_t)safe_argc, argv_user);
+    if (!task) {
+        set_cr3(prev_pml4);
+        sprintf("\033[91m[elf] no free task slots\033[0m\n");
+        return -1;
+    }
+
+    if (first_task) {
+        set_cr3(child_pml4);
+        to_userland_ring3_args(entry, user_rsp, (uint64_t)safe_argc, argv_user);
+    } else {
+        set_cr3(prev_pml4);
+        sprintf("[elf] created task pid=%d\n", task->pid);
+    }
 
     set_cr3(prev_pml4);
     sprintf("[elf] returned from userland, restored CR3=0x%llx\n", (unsigned long long)prev_pml4);
