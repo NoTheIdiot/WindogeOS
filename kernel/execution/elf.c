@@ -6,6 +6,10 @@
 #include <io.h>
 #include "scheduler.h"
 
+extern void __attribute__((noreturn)) isr_resume_frame(void* frame);
+extern void scheduler_suspend(void);
+extern void scheduler_resume(void);
+
 #define EI_MAG0     0
 #define EI_MAG1     1
 #define EI_MAG2     2
@@ -513,29 +517,38 @@ int run(char* filename, size_t size, int argc, char** argv) {
     }
 
     uintptr_t prev_pml4 = get_cr3();
-    bool first_task = !scheduler_has_tasks();
     sprintf("[elf] switching CR3 0x%llx -> 0x%llx and jumping to entry=0x%llx\n",
             (unsigned long long)prev_pml4,
             (unsigned long long)child_pml4,
             (unsigned long long)entry);
 
+    process_t* saved_task = current_proc;
+    current_proc = NULL;
+    scheduler_suspend();
+    set_cr3(child_pml4);
+    to_userland_ring3_args(entry, user_rsp, (uint64_t)safe_argc, argv_user);
+    set_cr3(prev_pml4);
+    scheduler_resume();
+    if (saved_task) {
+        current_proc = saved_task;
+    }
+    sprintf("[elf] returned from direct run, restored CR3=0x%llx\n", (unsigned long long)prev_pml4);
+    return 0;
+}
+
+int create_task(char* filename, size_t size, int argc, char** argv) {
+    uintptr_t child_pml4 = 0;
+    uint64_t user_rsp = 0;
+    uint64_t argv_user = 0;
+    int safe_argc = argc;
+
+    uint64_t entry = load_and_verify(filename, size, &child_pml4, &safe_argc,
+                                     argv, &user_rsp, &argv_user);
+    if (!entry || !child_pml4) return -1;
+
     process_t* task = scheduler_add(child_pml4, entry, user_rsp,
                                     (uint64_t)safe_argc, argv_user);
-    if (!task) {
-        set_cr3(prev_pml4);
-        sprintf("\033[91m[elf] no free task slots\033[0m\n");
-        return -1;
-    }
-
-    if (first_task) {
-        set_cr3(child_pml4);
-        to_userland_ring3_args(entry, user_rsp, (uint64_t)safe_argc, argv_user);
-    } else {
-        set_cr3(prev_pml4);
-        sprintf("[elf] created task pid=%d\n", task->pid);
-    }
-
-    set_cr3(prev_pml4);
-    sprintf("[elf] returned from userland, restored CR3=0x%llx\n", (unsigned long long)prev_pml4);
-    return 0;
+    if (!task) return -1;
+    sprintf("[elf] created background task pid=%d\n", task->pid);
+    return task->pid;
 }

@@ -3,6 +3,14 @@
 #include "stdint.h"
 #include <stdarg.h>
 
+extern int main(int argc, char **argv);
+
+void __attribute__((noreturn)) _start(int argc, char **argv) {
+    (void)main(argc, argv);
+    proccess.exit();
+    __builtin_unreachable();
+}
+
 void putchar(char c) {
     root_text(TEXT_PUTCHAR, c);
 }

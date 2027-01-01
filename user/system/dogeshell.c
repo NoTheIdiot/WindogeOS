@@ -46,7 +46,9 @@ static void run_command(char *line) {
     proccess.start(path, 4194304, argc, argv);
 }
 
-void _start(void) {
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
     printf("DogeShell 0.1\n");
 
     for (;;) {

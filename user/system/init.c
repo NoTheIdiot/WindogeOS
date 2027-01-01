@@ -46,7 +46,9 @@ static void run_line(char *raw) {
     }
 }
 
-void _start(void) {
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
     char buf[2048];
     memset(buf, 0, sizeof(buf));
 
@@ -75,5 +77,5 @@ void _start(void) {
         }
     }
 
-    proccess.exit();
+    return 0;
 }

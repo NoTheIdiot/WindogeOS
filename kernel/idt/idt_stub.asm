@@ -107,6 +107,7 @@ isr_common_stub:
     iretq
 
 isr_resume_frame:
+    swapgs
     mov rsp, rdi
     pop r15
     pop r14

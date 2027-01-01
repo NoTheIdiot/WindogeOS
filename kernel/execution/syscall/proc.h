@@ -14,6 +14,7 @@
 
 extern void __attribute__((noreturn)) syscall_exit_to_launcher(void);
 extern int run(char* filename, size_t size, int argc, char** argv);
+extern int create_task(char* filename, size_t size, int argc, char** argv);
 extern void __attribute__((noreturn)) isr_resume_frame(void* frame);
 extern void set_cr3(uintptr_t pml4);
 
@@ -27,9 +28,22 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
             if (!copy_str_from_user(kpath, user_path, sizeof(kpath))) {
                 return (uint64_t)-1;
             }
-
-            char* argv[2] = { kpath, NULL };
-            int rc = run(kpath, PROC_RUN_MAX_ELF_BYTES, 1, argv);
+            char storage[32][256];
+            char* argv[32] = {0};
+            argv[0] = kpath;
+            int argc = (int)regs->r10;
+            char** user_argv = (char**)regs->r8;
+            if (argc < 0) argc = 0;
+            if (argc > 32) argc = 32;
+            for (int i = 1; i < argc; i++) {
+                char* arg = NULL;
+                if (!copy_from_user(&arg, &user_argv[i], sizeof(arg)) ||
+                    !copy_str_from_user(storage[i], arg, sizeof(storage[i]))) {
+                    return (uint64_t)-1;
+                }
+                argv[i] = storage[i];
+            }
+            int rc = run(kpath, PROC_RUN_MAX_ELF_BYTES, argc, argv);
             return (uint64_t)(int64_t)rc;
         }
 
@@ -39,9 +53,22 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
             if (!copy_str_from_user(kpath, user_path, sizeof(kpath))) {
                 return (uint64_t)-1;
             }
-
-            char* argv[2] = { kpath, NULL };
-            int rc = run(kpath, PROC_RUN_MAX_ELF_BYTES, 1, argv);
+            char storage[32][256];
+            char* argv[32] = {0};
+            argv[0] = kpath;
+            int argc = (int)regs->r10;
+            char** user_argv = (char**)regs->r8;
+            if (argc < 0) argc = 0;
+            if (argc > 32) argc = 32;
+            for (int i = 1; i < argc; i++) {
+                char* arg = NULL;
+                if (!copy_from_user(&arg, &user_argv[i], sizeof(arg)) ||
+                    !copy_str_from_user(storage[i], arg, sizeof(storage[i]))) {
+                    return (uint64_t)-1;
+                }
+                argv[i] = storage[i];
+            }
+            int rc = create_task(kpath, PROC_RUN_MAX_ELF_BYTES, argc, argv);
             sprintf("\033[96m[MULTITASK] proc.create pid=%d path=%s rc=%d\033[0m\n",
                     scheduler_getpid(), kpath, rc);
             return (uint64_t)(int64_t)rc;
@@ -90,10 +117,12 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
             int exit_code = 0;
             sprintf("\033[92m[MULTITASK] proc.exit pid=%d code=%d\033[0m\n",
                     scheduler_getpid(), exit_code);
-            process_t* next = scheduler_exit_current(exit_code);
-            if (next) {
-                set_cr3(next->pml4);
-                isr_resume_frame(&next->frame);
+            if (!scheduler_is_suspended()) {
+                process_t* next = scheduler_exit_current(exit_code);
+                if (next) {
+                    set_cr3(next->pml4);
+                    isr_resume_frame(&next->frame);
+                }
             }
             syscall_exit_to_launcher();
             __builtin_unreachable();

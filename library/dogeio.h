@@ -7,6 +7,7 @@
 void putchar(char c);
 void printf(const char *fmt, ...);
 size_t input(char* prompt, char* buffer, size_t max);
+int main(int argc, char **argv);
 
 void wait(uint64_t ms);
 int dns_resolve(char *host, uint8_t ip[4]);

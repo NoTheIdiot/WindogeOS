@@ -4,6 +4,7 @@
 
 static process_t tasks[MAX_TASKS];
 static process_t* run_queue;
+static bool scheduler_suspended;
 static int next_pid = 1;
 
 extern process_t* current_proc;
@@ -40,7 +41,6 @@ process_t* scheduler_add(uintptr_t pml4, uint64_t entry, uint64_t rsp, uint64_t 
     if (!run_queue) {
         run_queue = slot;
         slot->next = slot;
-        current_proc = slot;
     } else {
         process_t* tail = run_queue;
         while (tail->next != run_queue) {
@@ -65,6 +65,9 @@ int scheduler_getpid(void) {
 }
 
 scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame) {
+    if (scheduler_suspended) {
+        return frame;
+    }
     if (!current_proc || current_proc->next == current_proc) {
         return frame;
     }
@@ -97,6 +100,21 @@ process_t* scheduler_yield_to_next(void) {
     current_proc = current_proc->next;
     set_cr3(current_proc->pml4);
     return current_proc;
+}
+
+void scheduler_suspend(void) {
+    scheduler_suspended = true;
+}
+
+void scheduler_resume(void) {
+    scheduler_suspended = false;
+    if (!current_proc && run_queue) {
+        current_proc = run_queue;
+    }
+}
+
+bool scheduler_is_suspended(void) {
+    return scheduler_suspended;
 }
 
 process_t* scheduler_exit_current(int exit_code) {

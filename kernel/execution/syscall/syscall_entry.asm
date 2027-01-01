@@ -127,19 +127,13 @@ syscall_exit_to_launcher:
     mov ds, ax
     mov es, ax
 
-    ; reset IA32_GS_BASE and IA32_KERNEL_GS_BASE back to bsp_cpu_data in case gs got flipped
+    ; syscall_entry used swapgs; restore only the kernel GS base.
+    ; IA32_GS_BASE is the user GS base and must remain separate.
     lea rax, [rel bsp_cpu_data]
     mov rdx, rax
     shr rdx, 32
-    mov ecx, MSR_IA32_GS_BASE
+    mov ecx, MSR_IA32_KERNEL_GS_BASE
     wrmsr
-
-    lea rax, [rel bsp_cpu_data]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, MSR_IA32_GS_BASE
-    wrmsr
-
     lea rax, [rel bsp_cpu_data]
     mov rdx, rax
     shr rdx, 32

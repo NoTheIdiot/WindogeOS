@@ -1,6 +1,8 @@
 #include "../library/dogeio.h"
 
-void _start(void) {
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
     printf("\033[95m[MULTITASK] child started: pid=%d\033[0m\n", proccess.getpid());
 
     for (int i = 1; i <= 5; i++) {
@@ -12,5 +14,5 @@ void _start(void) {
     }
 
     printf("\033[92m[MULTITASK] child finished\033[0m\n");
-    proccess.exit();
+    return 0;
 }
