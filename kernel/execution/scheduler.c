@@ -5,6 +5,7 @@
 static process_t tasks[MAX_TASKS];
 static process_t* run_queue;
 static bool scheduler_suspended;
+static bool scheduler_entered_from_direct;
 static int next_pid = 1;
 
 extern process_t* current_proc;
@@ -68,6 +69,22 @@ scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame) {
     if (scheduler_suspended) {
         return frame;
     }
+    if (scheduler_entered_from_direct) {
+        if (!current_proc || current_proc->next == current_proc) {
+            if (current_proc) {
+                current_proc->frame = *frame;
+                return &current_proc->frame;
+            }
+            return frame;
+        }
+    } else if (current_proc && current_proc->active &&
+               frame->cs & 3ULL) {
+        if (current_proc->next == current_proc) {
+            scheduler_entered_from_direct = true;
+            set_cr3(current_proc->pml4);
+            return &current_proc->frame;
+        }
+    }
     if (!current_proc || current_proc->next == current_proc) {
         return frame;
     }
@@ -129,6 +146,7 @@ process_t* scheduler_exit_current(int exit_code) {
     if (victim->next == victim) {
         run_queue = NULL;
         current_proc = NULL;
+        scheduler_entered_from_direct = false;
         return NULL;
     }
 

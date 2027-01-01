@@ -43,6 +43,13 @@ static void run_command(char *line) {
             path[sizeof(path) - 1] = '\0';
         }
     }
+    if (strcmp(argv[0], "print") == 0) {
+        if (argv[1] == NULL) return;
+
+        printf("%s\n", argv[1]);
+        return;
+    }
+
     proccess.start(path, 4194304, argc, argv);
 }
 

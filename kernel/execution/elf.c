@@ -522,16 +522,16 @@ int run(char* filename, size_t size, int argc, char** argv) {
             (unsigned long long)child_pml4,
             (unsigned long long)entry);
 
-    process_t* saved_task = current_proc;
-    current_proc = NULL;
-    scheduler_suspend();
+    process_t* task = scheduler_add(child_pml4, entry, user_rsp,
+                                    (uint64_t)safe_argc, argv_user);
+    if (!task) {
+        set_cr3(prev_pml4);
+        return -1;
+    }
+    current_proc = task;
     set_cr3(child_pml4);
     to_userland_ring3_args(entry, user_rsp, (uint64_t)safe_argc, argv_user);
     set_cr3(prev_pml4);
-    scheduler_resume();
-    if (saved_task) {
-        current_proc = saved_task;
-    }
     sprintf("[elf] returned from direct run, restored CR3=0x%llx\n", (unsigned long long)prev_pml4);
     return 0;
 }
@@ -549,6 +549,9 @@ int create_task(char* filename, size_t size, int argc, char** argv) {
     process_t* task = scheduler_add(child_pml4, entry, user_rsp,
                                     (uint64_t)safe_argc, argv_user);
     if (!task) return -1;
+    if (!current_proc) {
+        current_proc = task;
+    }
     sprintf("[elf] created background task pid=%d\n", task->pid);
     return task->pid;
 }

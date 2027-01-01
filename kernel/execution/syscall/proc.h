@@ -69,7 +69,7 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
                 argv[i] = storage[i];
             }
             int rc = create_task(kpath, PROC_RUN_MAX_ELF_BYTES, argc, argv);
-            sprintf("\033[96m[MULTITASK] proc.create pid=%d path=%s rc=%d\033[0m\n",
+            sprintf("\033[96m[MULTITAK] proc.create pid=%d path=%s rc=%d\033[0m\n",
                     scheduler_getpid(), kpath, rc);
             return (uint64_t)(int64_t)rc;
         }
@@ -79,6 +79,11 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
         }
 
         case PROC_YIELD: {
+            if (scheduler_is_suspended()) {
+                sprintf("\033[93m[MULTITASK] direct proc.yield pid=%d\033[0m\n",
+                        scheduler_getpid());
+                return 0;
+            }
             if (current_proc) {
                 scheduler_frame_t* frame = &current_proc->frame;
                 frame->r15 = regs->r15;
