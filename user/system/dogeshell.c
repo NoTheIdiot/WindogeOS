@@ -1,6 +1,16 @@
 #include "../../library/dogeio.h"
 #include "../../library/string.h"
 
+#define C_RESET   "\033[0m"
+#define C_BOLD    "\033[1m"
+#define C_RED     "\033[31m"
+#define C_GREEN   "\033[32m"
+#define C_YELLOW  "\033[33m"
+#define C_BLUE    "\033[34m"
+#define C_MAGENTA "\033[35m"
+#define C_CYAN    "\033[36m"
+#define C_GRAY    "\033[90m"
+
 static char *trim(char *line) {
     while (*line == ' ' || *line == '\t') line++;
     size_t len = strlen(line);
@@ -44,28 +54,28 @@ static void run_command(char *line) {
     if (argc == 0) return;
 
     if (strcmp(argv[0], "help") == 0) {
-        printf("Welcome to WindogeOS v0.5 Beta 2\n");
-        printf("I rewrote the whole thing again :/, but for now this is\n\
+        printf(C_BOLD C_CYAN "Welcome to WindogeOS v0.5 Beta 2\n" C_RESET);
+        printf(C_GRAY "I rewrote the whole thing again :/, but for now this is\n\
 the test version of dogeshell, will be completed soon. Most stuff\n\
-is incomplete for now.");
-        printf("Built-in commands:\n");
-        printf("  help                 Show this list\n");
-        printf("  clear                Clear the screen\n");
-        printf("  print / echo <text>  Print text\n");
-        printf("  cd <dir>             Change directory\n");
-        printf("  mkdir <dir>          Create directory\n");
-        printf("  touch <file>         Create empty file\n");
-        printf("  rm <file>            Delete file\n");
-        printf("  cat <file>           Read file contents\n");
-        printf("  write <file> <text>  Write text to file\n");
-        printf("  time                 Show current date and time\n");
-        printf("  sleep <ms>           Pause for milliseconds\n");
-        printf("  pid                  Show current process ID\n");
-        printf("  net                  Initialize and check network\n");
-        printf("  dns <host>           Resolve domain to IPv4\n");
-        printf("  http <host> [path]   Fetch HTTP GET response\n");
-        printf("  reboot / shutdown    Power control\n");
-        printf("  exit                 Exit DogeShell\n");
+is incomplete for now.\n\n" C_RESET);
+        printf(C_BOLD C_YELLOW "Built-in commands:\n" C_RESET);
+        printf("  " C_GREEN "help" C_RESET "                 Show this list\n");
+        printf("  " C_GREEN "clear" C_RESET "                Clear the screen\n");
+        printf("  " C_GREEN "print / echo" C_RESET " " C_CYAN "<text>" C_RESET "  Print text\n");
+        printf("  " C_GREEN "cd" C_RESET " " C_CYAN "<dir>" C_RESET "             Change directory\n");
+        printf("  " C_GREEN "mkdir" C_RESET " " C_CYAN "<dir>" C_RESET "          Create directory\n");
+        printf("  " C_GREEN "touch" C_RESET " " C_CYAN "<file>" C_RESET "         Create empty file\n");
+        printf("  " C_GREEN "rm" C_RESET " " C_CYAN "<file>" C_RESET "            Delete file\n");
+        printf("  " C_GREEN "cat" C_RESET " " C_CYAN "<file>" C_RESET "           Read file contents\n");
+        printf("  " C_GREEN "write" C_RESET " " C_CYAN "<file> <text>" C_RESET "  Write text to file\n");
+        printf("  " C_GREEN "time" C_RESET "                 Show current date and time\n");
+        printf("  " C_GREEN "sleep" C_RESET " " C_CYAN "<ms>" C_RESET "           Pause for milliseconds\n");
+        printf("  " C_GREEN "pid" C_RESET "                  Show current process ID\n");
+        printf("  " C_GREEN "net" C_RESET "                  Initialize and check network\n");
+        printf("  " C_GREEN "dns" C_RESET " " C_CYAN "<host>" C_RESET "           Resolve domain to IPv4\n");
+        printf("  " C_GREEN "http" C_RESET " " C_CYAN "<host> [path]" C_RESET "   Fetch HTTP GET response\n");
+        printf("  " C_GREEN "reboot / shutdown" C_RESET "    Power control\n");
+        printf("  " C_GREEN "exit" C_RESET "                 Exit DogeShell\n");
         return;
     }
 
@@ -86,38 +96,37 @@ is incomplete for now.");
     }
 
     if (strcmp(argv[0], "pid") == 0) {
-        printf("PID: %d\n", proccess.getpid());
+        printf(C_CYAN "PID: " C_BOLD "%d\n" C_RESET, proccess.getpid());
         return;
     }
 
-    /* --- Filesystem --- */
     if (strcmp(argv[0], "cd") == 0) {
-        if (argc < 2) { printf("Usage: cd <dir>\n"); return; }
-        if (fs.chdir(argv[1]) != 0) printf("cd: failed to open %s\n", argv[1]);
+        if (argc < 2) { printf(C_YELLOW "Usage: cd <dir>\n" C_RESET); return; }
+        if (fs.chdir(argv[1]) != 0) printf(C_RED "cd: failed to open %s\n" C_RESET, argv[1]);
         return;
     }
 
     if (strcmp(argv[0], "mkdir") == 0) {
-        if (argc < 2) { printf("Usage: mkdir <dir>\n"); return; }
-        if (fs.mkdir(argv[1]) != 0) printf("mkdir: failed to create %s\n", argv[1]);
+        if (argc < 2) { printf(C_YELLOW "Usage: mkdir <dir>\n" C_RESET); return; }
+        if (fs.mkdir(argv[1]) != 0) printf(C_RED "mkdir: failed to create %s\n" C_RESET, argv[1]);
         return;
     }
 
     if (strcmp(argv[0], "touch") == 0) {
-        if (argc < 2) { printf("Usage: touch <file>\n"); return; }
-        if (fs.create(argv[1]) != 0) printf("touch: failed to create %s\n", argv[1]);
+        if (argc < 2) { printf(C_YELLOW "Usage: touch <file>\n" C_RESET); return; }
+        if (fs.create(argv[1]) != 0) printf(C_RED "touch: failed to create %s\n" C_RESET, argv[1]);
         return;
     }
 
     if (strcmp(argv[0], "rm") == 0) {
-        if (argc < 2) { printf("Usage: rm <file>\n"); return; }
-        if (fs.delete(argv[1]) != 0) printf("rm: failed to delete %s\n", argv[1]);
+        if (argc < 2) { printf(C_YELLOW "Usage: rm <file>\n" C_RESET); return; }
+        if (fs.delete(argv[1]) != 0) printf(C_RED "rm: failed to delete %s\n" C_RESET, argv[1]);
         return;
     }
 
     if (strcmp(argv[0], "cat") == 0) {
-        if (argc < 2) { printf("Usage: cat <file>\n"); return; }
-        if (!fs.exists(argv[1])) { printf("cat: %s not found\n", argv[1]); return; }
+        if (argc < 2) { printf(C_YELLOW "Usage: cat <file>\n" C_RESET); return; }
+        if (!fs.exists(argv[1])) { printf(C_RED "cat: %s not found\n" C_RESET, argv[1]); return; }
         char buf[1024];
         memset(buf, 0, sizeof(buf));
         int bytes = fs.read(argv[1], buf, sizeof(buf) - 1);
@@ -126,7 +135,7 @@ is incomplete for now.");
     }
 
     if (strcmp(argv[0], "write") == 0) {
-        if (argc < 3) { printf("Usage: write <file> <text>\n"); return; }
+        if (argc < 3) { printf(C_YELLOW "Usage: write <file> <text>\n" C_RESET); return; }
         char buf[512];
         memset(buf, 0, sizeof(buf));
         size_t pos = 0;
@@ -139,7 +148,7 @@ is incomplete for now.");
         }
         if (!fs.exists(argv[1])) fs.create(argv[1]);
         if (fs.write(argv[1], buf, pos) < 0) {
-            printf("write: failed writing to %s\n", argv[1]);
+            printf(C_RED "write: failed writing to %s\n" C_RESET, argv[1]);
         }
         return;
     }
@@ -147,28 +156,28 @@ is incomplete for now.");
     if (strcmp(argv[0], "time") == 0) {
         time_data_t t;
         if (time.get(&t) == 0) {
-            printf("%04u-%02u-%02u %02u:%02u:%02u\n",
+            printf(C_CYAN "%04u-%02u-%02u " C_GREEN "%02u:%02u:%02u\n" C_RESET,
                    t.year, t.month, t.day, t.hour, t.minutes, t.second);
         } else {
-            printf("time: unavailable\n");
+            printf(C_RED "time: unavailable\n" C_RESET);
         }
         return;
     }
 
     if (strcmp(argv[0], "sleep") == 0) {
-        if (argc < 2) { printf("Usage: sleep <ms>\n"); return; }
+        if (argc < 2) { printf(C_YELLOW "Usage: sleep <ms>\n" C_RESET); return; }
         system.sleep(parse_u64(argv[1]));
         return;
     }
 
     if (strcmp(argv[0], "reboot") == 0) {
-        printf("Rebooting...\n");
+        printf(C_YELLOW "Rebooting...\n" C_RESET);
         system.reboot();
         return;
     }
 
     if (strcmp(argv[0], "shutdown") == 0) {
-        printf("Shutting down...\n");
+        printf(C_YELLOW "Shutting down...\n" C_RESET);
         system.shutdown();
         return;
     }
@@ -176,34 +185,34 @@ is incomplete for now.");
     if (strcmp(argv[0], "net") == 0) {
         int st = network.status();
         if (st == 0) {
-            printf("Initializing network...\n");
+            printf(C_YELLOW "Initializing network...\n" C_RESET);
             network.init();
             st = network.status();
         }
-        printf("Network status: %d\n", st);
+        printf("Network status: %s%d\n" C_RESET, st ? C_GREEN : C_RED, st);
         return;
     }
 
     if (strcmp(argv[0], "dns") == 0) {
-        if (argc < 2) { printf("Usage: dns <host>\n"); return; }
+        if (argc < 2) { printf(C_YELLOW "Usage: dns <host>\n" C_RESET); return; }
         uint8_t ip[4] = {0};
         if (network.dns(argv[1], ip) == 0) {
-            printf("%s -> %u.%u.%u.%u\n", argv[1], ip[0], ip[1], ip[2], ip[3]);
+            printf("%s -> " C_GREEN "%u.%u.%u.%u\n" C_RESET, argv[1], ip[0], ip[1], ip[2], ip[3]);
         } else {
-            printf("dns: failed to resolve %s\n", argv[1]);
+            printf(C_RED "dns: failed to resolve %s\n" C_RESET, argv[1]);
         }
         return;
     }
 
     if (strcmp(argv[0], "http") == 0) {
-        if (argc < 2) { printf("Usage: http <host> [path]\n"); return; }
+        if (argc < 2) { printf(C_YELLOW "Usage: http <host> [path]\n" C_RESET); return; }
         char *req_path = (argc >= 3) ? argv[2] : "/";
         char resp[1024];
         memset(resp, 0, sizeof(resp));
         if (network.http(argv[1], req_path, resp, sizeof(resp) - 1) > 0) {
             printf("%s\n", resp);
         } else {
-            printf("http: request failed\n");
+            printf(C_RED "http: request failed\n" C_RESET);
         }
         return;
     }
@@ -226,7 +235,7 @@ is incomplete for now.");
     }
 
     if (!fs.exists(path)) {
-        printf("Unknown command: %s (type 'help')\n", argv[0]);
+        printf(C_RED "Unknown command: " C_BOLD "%s" C_RESET C_GRAY " (type 'help')\n" C_RESET, argv[0]);
         return;
     }
 
@@ -236,12 +245,12 @@ is incomplete for now.");
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
-    printf("DogeShell 0.2 (type 'help' for commands)\n");
+    printf(C_BOLD C_CYAN "DogeShell 0.2" C_RESET C_GRAY " (type 'help' for commands)\n" C_RESET);
 
     for (;;) {
         char command[256];
         memset(command, 0, sizeof(command));
-        size_t len = input("> ", command, sizeof(command));
+        size_t len = input(C_BOLD C_GREEN "> " C_RESET, command, sizeof(command));
         if (len == 0) continue;
         char *line = trim(command);
         if (line[0]) run_command(line);
