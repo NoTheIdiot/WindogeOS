@@ -417,7 +417,6 @@ Booting WindogeOS, much wow.\n\
         printf("\033[91mKeyboard unable to be initialized.\033[0m\n");
     }
 
-    printf("exist\n");
     int http_rc = http.init();
     sprintf("[http] init -> %d\n", http_rc);
     if (http_rc == 0) {
@@ -444,7 +443,6 @@ Booting WindogeOS, much wow.\n\
     }
     if (!fs.exists("/system")) {printf("shit\n");}
     run("/system/init.elf", 262144, 0, NULL);
-    run("/programs/test.elf", 32768, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
     hcf();

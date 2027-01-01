@@ -5,7 +5,7 @@
 #include "root.h"
 
 void putchar(char c);
-void printf(const char *fmt, ...);
+int printf(const char *fmt, ...);
 size_t input(char* prompt, char* buffer, size_t max);
 int main(int argc, char **argv);
 

@@ -4,7 +4,10 @@
 #define INIT_SCRIPT_PATH "/system/init.script"
 #define DEFAULT_SCRIPT \
     "# WindogeOS 0.5: 2027 Init Script\n" \
-    "echo Welcome to WindogeOS\n" \
+    "print Welcome to WindogeOS v0.5 Beta 2\n" \
+    "print Yay welcome to 2027!1!, though i rewrote the whole thing since well\n"\
+    "print everything just broke, for now this is a test shell to poke around, so\n"\
+    "print most things are still incomplete (including http and https)\n"\
     "start /system/dogeshell.elf\n"
 
 static char *trim_line(char *line) {
@@ -26,8 +29,8 @@ static void run_line(char *raw) {
         return;
     }
 
-    if (strncmp(line, "echo ", 5) == 0) {
-        printf("%s\n", line + 5);
+    if (strncmp(line, "print ", 5) == 0) {
+        printf("%s\n", line + 6);
     } else if (strncmp(line, "wait ", 5) == 0) {
         uint64_t ms = 0;
         char *p = trim_line(line + 5);
