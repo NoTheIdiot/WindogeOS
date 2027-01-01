@@ -9,6 +9,7 @@
 #include "util.h"
 #include "fs.h"
 #include "net.h"
+#include "../hybrid.h"
 
 cpu_data_t bsp_cpu_data = {0};
 uint8_t syscall_stack[65536] __attribute__((aligned(16)));
@@ -43,23 +44,16 @@ void init_syscalls(void) {
     wrmsr(0xC0000101, (uint64_t)(uintptr_t)&bsp_cpu_data);
     wrmsr(MSR_IA32_KERNEL_GS_BASE, (uint64_t)(uintptr_t)&bsp_cpu_data);
 
+    init_hybrid_kernel();
     sprintf("\033[96mSyscalls initialized, much wow, ugheriug.\033[0m\n");
 }
 
 uint64_t syscall_handler(syscall_regs_t *regs) {
-    switch (regs->rax) {
-        case PROC:
-            return syscall_proc(regs);
-        case TEXT:
-            return syscall_text(regs);
-        case UTIL:
-            return syscall_util(regs);
-        case FS:
-            return syscall_fs(regs);
-        case NET:
-            return syscall_net(regs);
-        default:
-            sprintf("[sc] handler: unknown section\n");
-            return 0xFF;
+    kernel_service_t *service = hybrid_get_service((uint32_t)regs->rax);
+    if (!service) {
+        sprintf("[sc] handler: unknown or inactive service 0x%llx\n",
+                (unsigned long long)regs->rax);
+        return 0xFF;
     }
+    return hybrid_service_call((uint32_t)regs->rax, regs);
 }

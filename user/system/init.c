@@ -5,7 +5,7 @@
 #define DEFAULT_SCRIPT \
     "# WindogeOS 0.5: 2027 Init Script\n" \
     "echo Welcome to WindogeOS\n" \
-    "start /programs/useless.elf\n"
+    "start /system/shell.elf\n"
 
 static char *trim_line(char *line) {
     while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n') {

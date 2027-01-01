@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <dogeio.h>
 #include <limine.h>
+#include <syscalls.h>
+#include "../execution/hybrid.h"
 
 #ifndef GHC_AE
 #define GHC_AE (1u << 31)
@@ -425,31 +427,23 @@ Booting WindogeOS, much wow.\n\
     }
     sprintf("[https] TLS 1.3 driver registered (X25519/ChaCha20-Poly1305)\n");
     sprintf("[https] usage: https_get(\"example.com\", \"/\", buffer, sizeof(buffer));\n");
-    uint8_t test_ip[4];
-    int dns_rc = http.resolve("10.0.2.2", test_ip);
-    sprintf("[test] numeric DNS -> %d.%d.%d.%d rc=%d\n",
-            test_ip[0], test_ip[1], test_ip[2], test_ip[3], dns_rc);
     init_syscalls();
+    sprintf("\033[96m[hybrid] registered services:\033[0m\n");
+    const char *names[] = {"process", "text", "utility", "filesystem", "network"};
+    uint32_t ids[] = {PROC, TEXT, UTIL, FS, NET};
+    for (int i = 0; i < 5; i++) {
+        kernel_service_t *service = hybrid_get_service(ids[i]);
+        sprintf("[hybrid] %s active=%d calls=%llu\n",
+                names[i], service && service->active ? 1 : 0,
+                service ? (unsigned long long)service->calls : 0ULL);
+    }
     int please_work = init_filesystem(0);
 
     if (please_work != 0) {
         printf("\033[91mMount boot drive failed, try rebooting.\033[0m\n");
     }
     if (!fs.exists("/system")) {printf("shit\n");}
-    char *assembler_argv[3] = {
-        "/programs/asm.elf",
-        "/programs/test.asm",
-        "/programs/test.elf"
-    };
-    printf("\033[96m[main] testing tiny assembler\033[0m\n");
-    if (run("/programs/asm.elf", 4194304, 3, assembler_argv) == 0) {
-        printf("\033[96m[main] running assembled test ELF\033[0m\n");
-        run("/programs/test.elf", 4194304, 0, NULL);
-    } else {
-        printf("\033[91m[main] tiny assembler failed\033[0m\n");
-    }
-    printf("\033[96m[main] starting multitasking smoke test\033[0m\n");
-    run("/programs/multitask_parent.elf", 4194304, 0, NULL);
+    run("/system/init.elf", 262144, 0, NULL);
     run("/programs/test.elf", 32768, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
