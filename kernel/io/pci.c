@@ -167,7 +167,6 @@ uint8_t pci_read_8(uint8_t bus, uint8_t slot, uint8_t func, uint16_t offset) {
 #define PCI_COMMAND_OFFSET 0x04U
 #define PCI_CMD_IO_ENABLE  (1U << 0)
 #define PCI_CMD_MEM_ENABLE (1U << 1)
-#define PCI_CMD_BUS_MASTER (1U << 2)
 
 void pci_enable_device(uint8_t bus, uint8_t slot, uint8_t func) {
     uint32_t cmd = pci_read_32(bus, slot, func, PCI_COMMAND_OFFSET);

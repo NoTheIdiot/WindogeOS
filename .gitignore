@@ -3,3 +3,4 @@ todo.md
 warn.txt
 *.img
 *.log
+*.o

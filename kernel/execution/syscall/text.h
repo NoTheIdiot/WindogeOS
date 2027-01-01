@@ -25,7 +25,14 @@ static inline uint64_t syscall_text(syscall_regs_t* regs) {
             char buffer[4096];
             char prompt[2048];
 
-            if (!is_valid_user_ptr(buffer_addr, sizeof(buffer_addr))) {
+            if (max == 0) {
+                return 0;
+            }
+            if (max > sizeof(buffer)) {
+                max = sizeof(buffer);
+            }
+
+            if (!is_valid_user_ptr(buffer_addr, max)) {
                 sprintf("\033[91mBAD.\033[0m\n");
                 return (uint64_t)-1;
             }

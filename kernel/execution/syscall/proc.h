@@ -33,18 +33,8 @@ static inline uint64_t syscall_proc(syscall_regs_t* regs) {
     switch (opcode) {
         case PROC_RUN: {
             const char* user_path = (const char*)regs->rsi;
-            if (!user_path || user_path[0] == '\0') {
-                return (uint64_t)-1;
-            }
-
             char kpath[256];
-            size_t len = 0;
-            while (len < sizeof(kpath) - 1 && user_path[len] != '\0') {
-                kpath[len] = user_path[len];
-                len++;
-            }
-            kpath[len] = '\0';
-            if (len == 0) {
+            if (!copy_str_from_user(kpath, user_path, sizeof(kpath))) {
                 return (uint64_t)-1;
             }
 

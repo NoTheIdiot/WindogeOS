@@ -503,7 +503,7 @@ def run_check(checks: str | None) -> int:
         sys.exit("error: clang-tidy not found")
     files = collect_files(kernel_dir, (".c",)) + collect_files(library_dir, (".c",)) + collect_files(programs_dir, (".c",)) + collect_files(user_dir, (".c",))
     skip = {"-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Ofast", "-g", "-pipe"}
-    cmd = [tidy, "--quiet", "--fix"]
+    cmd = [tidy, "--quiet"]
     if checks:
         cmd.append(f"--checks={checks}")
     rc = 0

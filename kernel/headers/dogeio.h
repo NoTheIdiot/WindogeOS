@@ -646,7 +646,6 @@ extern const disk_vtable_t disk;
 
 #define NVME_PAGE_SIZE          4096ULL
 #define NVME_MAX_CHUNK_PAGES    16u
-#define NVME_PRP_ENTRIES        (NVME_PAGE_SIZE / sizeof(uint64_t))
 
 // copied everyrrthing in my old driver lol
 #define XHCI_USBCMD               0x00u

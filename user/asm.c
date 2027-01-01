@@ -346,7 +346,7 @@ static int write_elf64(const char *out_path, uint32_t entry_off) {
     return 0;
 }
 
-void _start(int argc, char **argv) {
+void start(int argc, char **argv) {
     char in_file[128]  = "/programs/test.asm";
     char out_file[128] = "/programs/test.elf";
 

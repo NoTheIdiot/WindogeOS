@@ -47,9 +47,9 @@ enum {
 static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
                                  uint64_t arg3, uint64_t arg4, uint64_t arg5,
                                  uint64_t arg6, uint64_t arg7) {
-    uint64_t r10_arg __asm__("r10") = arg4;
-    uint64_t r8_arg  __asm__("r8")  = arg5;
-    uint64_t r9_arg  __asm__("r9")  = arg6;
+    register uint64_t r10_arg __asm__("r10") = arg4;
+    register uint64_t r8_arg  __asm__("r8")  = arg5;
+    register uint64_t r9_arg  __asm__("r9")  = arg6;
     __asm__ volatile (
         "syscall"
         : "+a"(num)
@@ -64,10 +64,10 @@ static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
 static inline uint64_t syscall_8(uint64_t num, uint64_t arg1, uint64_t arg2,
                                  uint64_t arg3, uint64_t arg4, uint64_t arg5,
                                  uint64_t arg6, uint64_t arg7, uint64_t arg8) {
-    uint64_t r10_arg __asm__("r10") = arg4;
-    uint64_t r8_arg  __asm__("r8")  = arg5;
-    uint64_t r9_arg  __asm__("r9")  = arg6;
-    uint64_t r12_arg __asm__("r12") = arg8;
+    register uint64_t r10_arg __asm__("r10") = arg4;
+    register uint64_t r8_arg  __asm__("r8")  = arg5;
+    register uint64_t r9_arg  __asm__("r9")  = arg6;
+    register uint64_t r12_arg __asm__("r12") = arg8;
     __asm__ volatile (
         "syscall"
         : "+a"(num)
@@ -119,7 +119,7 @@ static inline uint64_t syscall_3(uint64_t num, uint64_t arg1, uint64_t arg2, uin
     return num;
 }
 static inline uint64_t syscall_4(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4) {
-    uint64_t r10_arg __asm__("r10") = arg4;
+    register uint64_t r10_arg __asm__("r10") = arg4;
     __asm__ volatile (
         "syscall"
         : "+a"(num)
@@ -130,8 +130,8 @@ static inline uint64_t syscall_4(uint64_t num, uint64_t arg1, uint64_t arg2, uin
 }
 
 static inline uint64_t syscall_5(uint64_t num, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5) {
-    uint64_t r10_arg __asm__("r10") = arg4;
-    uint64_t r8_arg  __asm__("r8")  = arg5;
+    register uint64_t r10_arg __asm__("r10") = arg4;
+    register uint64_t r8_arg  __asm__("r8")  = arg5;
     __asm__ volatile (
         "syscall"
         : "+a"(num)
@@ -144,9 +144,9 @@ static inline uint64_t syscall_5(uint64_t num, uint64_t arg1, uint64_t arg2, uin
 static inline uint64_t syscall_6(uint64_t num, uint64_t arg1, uint64_t arg2,
                                  uint64_t arg3, uint64_t arg4, uint64_t arg5,
                                  uint64_t arg6) {
-    uint64_t r10_arg __asm__("r10") = arg4;
-    uint64_t r8_arg  __asm__("r8")  = arg5;
-    uint64_t r9_arg  __asm__("r9")  = arg6;
+    register uint64_t r10_arg __asm__("r10") = arg4;
+    register uint64_t r8_arg  __asm__("r8")  = arg5;
+    register uint64_t r9_arg  __asm__("r9")  = arg6;
     __asm__ volatile (
         "syscall"
         : "+a"(num)
