@@ -26,6 +26,16 @@ typedef struct {
 extern const net_vtable network;
 
 typedef struct {
+    int (*create)(char *name);
+    int (*send)(uint32_t channel, const void *data, size_t len);
+    int (*recv)(uint32_t channel, void *data, size_t len);
+    int (*poll)(uint32_t channel);
+    int (*close)(uint32_t channel);
+} ipc_vtable;
+
+extern const ipc_vtable ipc;
+
+typedef struct {
     uint64_t width;
     uint64_t height;
     uint16_t bpp;

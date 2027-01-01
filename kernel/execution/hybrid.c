@@ -5,6 +5,7 @@
 #include "../execution/syscall/util.h"
 #include "../execution/syscall/fs.h"
 #include "../execution/syscall/net.h"
+#include "ipc.h"
 
 #ifndef HYBRID_MAX_SERVICES
 #define HYBRID_MAX_SERVICES 16
@@ -30,6 +31,10 @@ static uint64_t hybrid_fs_handler(syscall_regs_t *regs) {
 
 static uint64_t hybrid_net_handler(syscall_regs_t *regs) {
     return syscall_net(regs);
+}
+
+static uint64_t hybrid_ipc_handler(syscall_regs_t *regs) {
+    return syscall_ipc(regs);
 }
 
 bool hybrid_register_service(uint32_t service_id, const char *name,
@@ -82,4 +87,5 @@ void init_hybrid_kernel(void) {
     hybrid_register_service(UTIL, "utility", hybrid_util_handler);
     hybrid_register_service(FS, "filesystem", hybrid_fs_handler);
     hybrid_register_service(NET, "network", hybrid_net_handler);
+    hybrid_register_service(IPC, "ipc", hybrid_ipc_handler);
 }

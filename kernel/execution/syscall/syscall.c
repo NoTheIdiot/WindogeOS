@@ -10,6 +10,7 @@
 #include "fs.h"
 #include "net.h"
 #include "../hybrid.h"
+#include "../ipc.h"
 
 cpu_data_t bsp_cpu_data = {0};
 uint8_t syscall_stack[65536] __attribute__((aligned(16)));
@@ -45,6 +46,7 @@ void init_syscalls(void) {
     wrmsr(MSR_IA32_KERNEL_GS_BASE, (uint64_t)(uintptr_t)&bsp_cpu_data);
 
     init_hybrid_kernel();
+    init_ipc();
     sprintf("\033[96mSyscalls initialized, much wow, ugheriug.\033[0m\n");
 }
 

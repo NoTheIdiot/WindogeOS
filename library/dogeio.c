@@ -154,6 +154,34 @@ const net_vtable network = {
     .https = https_get,
 };
 
+static int ipc_create(char *name) {
+    return (int)root_ipc(IPC_CREATE, name);
+}
+
+static int ipc_send(uint32_t channel, const void *data, size_t len) {
+    return (int)root_ipc(IPC_SEND, channel, (void *)data, len);
+}
+
+static int ipc_recv(uint32_t channel, void *data, size_t len) {
+    return (int)root_ipc(IPC_RECV, channel, data, len);
+}
+
+static int ipc_poll(uint32_t channel) {
+    return (int)root_ipc(IPC_POLL, channel);
+}
+
+static int ipc_close(uint32_t channel) {
+    return (int)root_ipc(IPC_CLOSE, channel);
+}
+
+const ipc_vtable ipc = {
+    .create = ipc_create,
+    .send = ipc_send,
+    .recv = ipc_recv,
+    .poll = ipc_poll,
+    .close = ipc_close,
+};
+
 size_t input(char* prompt, char* buffer, size_t max) {
     return root_text(TEXT_INPUT, prompt, buffer, max);
 }

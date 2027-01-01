@@ -7,6 +7,7 @@ enum {
    UTIL = 3,
    FS   = 4,
    NET  = 5,
+   IPC  = 6,
 };
 
 enum {
@@ -54,6 +55,14 @@ enum {
     NET_HTTPS_GET = 3,
     NET_INIT = 4,
     NET_STATUS = 5,
+};
+
+enum {
+    IPC_CREATE = 1,
+    IPC_SEND = 2,
+    IPC_RECV = 3,
+    IPC_CLOSE = 4,
+    IPC_POLL = 5,
 };
 
 #endif

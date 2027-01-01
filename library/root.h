@@ -16,6 +16,7 @@ enum {
    UTIL = 3,
    FS   = 4,
    NET  = 5,
+   IPC  = 6,
 };
 
 enum {
@@ -62,6 +63,14 @@ enum {
     NET_HTTPS_GET = 3,
     NET_INIT = 4,
     NET_STATUS = 5,
+};
+
+enum {
+    IPC_CREATE = 1,
+    IPC_SEND = 2,
+    IPC_RECV = 3,
+    IPC_CLOSE = 4,
+    IPC_POLL = 5,
 };
 
 static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
@@ -410,6 +419,49 @@ static inline uint64_t root_net(uint32_t opcode, ...) {
         }
         case NET_STATUS: {
             ret = syscall_1(NET, NET_STATUS);
+            break;
+        }
+        default:
+            break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+static inline uint64_t root_ipc(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case IPC_CREATE: {
+            char* name = va_arg(args, char*);
+            ret = syscall_2(IPC, IPC_CREATE, (uint64_t)name);
+            break;
+        }
+        case IPC_SEND: {
+            uint32_t channel = va_arg(args, uint32_t);
+            void* data = va_arg(args, void*);
+            size_t len = va_arg(args, size_t);
+            ret = syscall_4(IPC, IPC_SEND, channel, (uint64_t)data, len);
+            break;
+        }
+        case IPC_RECV: {
+            uint32_t channel = va_arg(args, uint32_t);
+            void* data = va_arg(args, void*);
+            size_t len = va_arg(args, size_t);
+            ret = syscall_4(IPC, IPC_RECV, channel, (uint64_t)data, len);
+            break;
+        }
+        case IPC_CLOSE: {
+            uint32_t channel = va_arg(args, uint32_t);
+            ret = syscall_2(IPC, IPC_CLOSE, channel);
+            break;
+        }
+        case IPC_POLL: {
+            uint32_t channel = va_arg(args, uint32_t);
+            ret = syscall_2(IPC, IPC_POLL, channel);
             break;
         }
         default:
