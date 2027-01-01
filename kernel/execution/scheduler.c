@@ -72,15 +72,31 @@ scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame) {
         return frame;
     }
 
+    int from_pid = current_proc->pid;
     current_proc->frame = *frame;
     current_proc = current_proc->next;
+    sprintf("\033[96m[SCHED] timer switch pid=%d -> pid=%d\033[0m\n",
+            from_pid, current_proc->pid);
     set_cr3(current_proc->pml4);
     return &current_proc->frame;
 }
 
 void scheduler_yield(void) {
-    /* The APIC timer performs the actual context switch. Yield is a
-       scheduler hint so the caller remains valid while the syscall returns. */
+    if (run_queue && current_proc && current_proc->next != current_proc) {
+        current_proc = current_proc->next;
+    }
+}
+
+process_t* scheduler_yield_to_next(void) {
+    if (!current_proc) {
+        return NULL;
+    }
+    if (current_proc->next == current_proc) {
+        return current_proc;
+    }
+    current_proc = current_proc->next;
+    set_cr3(current_proc->pml4);
+    return current_proc;
 }
 
 process_t* scheduler_exit_current(int exit_code) {

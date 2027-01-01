@@ -40,7 +40,7 @@ void init_syscalls(void) {
     bsp_cpu_data.user_rsp = 0;
 
     wrmsr(0xC0000101, (uint64_t)(uintptr_t)&bsp_cpu_data);
-    wrmsr(0xC0000102, 0);
+    wrmsr(MSR_IA32_KERNEL_GS_BASE, (uint64_t)(uintptr_t)&bsp_cpu_data);
 
     sprintf("\033[96mSyscalls initialized, much wow, ugheriug.\033[0m\n");
 }

@@ -191,15 +191,6 @@ syscall_exit_to_launcher:
 syscall_entry:
     ; swap user GS with kernel per-cpu GS so we can safely grab the garbage kernel stack
     swapgs
-
-    ; Re-establish the kernel GS base after nested launches or task switches.
-    ; This keeps the syscall scratch slot valid even if GS/KERNEL_GS was
-    ; altered by an interrupt or context switch.
-    lea rax, [rel bsp_cpu_data]
-    mov rdx, rax
-    shr rdx, 32
-    mov ecx, MSR_IA32_GS_BASE
-    wrmsr
     cld                     ; clear direction flag so userland cant make memcpy run backwards
 
     ; save user RSP into per-cpu scratch slot and switch to kernel stack

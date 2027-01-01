@@ -429,7 +429,8 @@ Booting WindogeOS, much wow.\n\
         printf("\033[91mMount boot drive failed, try rebooting.\033[0m\n");
     }
     if (!fs.exists("/system")) {printf("shit\n");}
-    run("/system/init.elf", 262144, 0, NULL);
+    printf("\033[96m[main] starting multitasking smoke test\033[0m\n");
+    run("/programs/multitask_parent.elf", 4194304, 0, NULL);
 
     printf("Welcome to WindogeOS\n");
     hcf();

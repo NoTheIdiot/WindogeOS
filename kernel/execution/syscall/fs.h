@@ -16,7 +16,7 @@ static inline uint64_t syscall_fs(syscall_regs_t* regs) {
         case FS_READ: {
             const char* filename_addr = (const char*)regs->rsi;
             char* buffer_addr = (char*)regs->rdx;
-            size_t req_size = (size_t)regs->rcx;
+            size_t req_size = (size_t)regs->r10;
             size_t size = req_size;
 
             if (size == 0) {
@@ -83,7 +83,7 @@ static inline uint64_t syscall_fs(syscall_regs_t* regs) {
         case FS_WRITE: {
             const char* filename_addr = (const char*)regs->rsi;
             const char* buffer_addr = (const char*)regs->rdx;
-            size_t req_size = (size_t)regs->rcx;
+            size_t req_size = (size_t)regs->r10;
             size_t size = req_size;
 
             if (size == 0) {

@@ -20,7 +20,7 @@ static inline uint64_t syscall_text(syscall_regs_t* regs) {
         case TEXT_INPUT: {
             char* prompt_addr = (char*)regs->rsi;
             char* buffer_addr = (char*)regs->rdx;
-            size_t max = (size_t)regs->rcx;
+            size_t max = (size_t)regs->r10;
 
             char buffer[4096];
             char prompt[2048];
