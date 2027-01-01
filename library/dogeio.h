@@ -9,6 +9,9 @@ void printf(const char *fmt, ...);
 size_t input(char* prompt, char* buffer, size_t max);
 
 void wait(uint64_t ms);
+int dns_resolve(char *host, uint8_t ip[4]);
+int http_get(char *host, char *path, char *out, size_t out_size);
+int https_get(char *host, char *path, char *out, size_t out_size);
 
 typedef struct {
     int (*read)(char* filename, char* buffer, size_t size);

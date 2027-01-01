@@ -415,12 +415,21 @@ Booting WindogeOS, much wow.\n\
         printf("\033[91mKeyboard unable to be initialized.\033[0m\n");
     }
 
-    //int please_work_e1000 = e1000e.init();
-    //if (please_work_e1000 == 0) {
-        //printf("Yay networking works\n");
-
-        test_e1000e();
-    //}
+    int http_rc = http.init();
+    sprintf("[http] init -> %d\n", http_rc);
+    if (http_rc == 0) {
+        sprintf("[http] initialized (port 80, DNS over UDP)\n");
+    } else {
+        sprintf("\033[91m[http] initialization failed\033[0m\n");
+    }
+    sprintf("[https] registered: TLS 1.3 implementation required (-2 until crypto driver exists)\n");
+    uint8_t test_ip[4];
+    int dns_rc = http.resolve("10.0.2.2", test_ip);
+    sprintf("[test] numeric DNS -> %d.%d.%d.%d rc=%d\n",
+            test_ip[0], test_ip[1], test_ip[2], test_ip[3], dns_rc);
+    char tls_probe[16];
+    int https_rc = http.https_get("example.com", "/", tls_probe, sizeof(tls_probe));
+    sprintf("[test] HTTPS -> rc=%d (TLS 1.3 crypto required)\n", https_rc);
 
     init_syscalls();
     int please_work = init_filesystem(0);

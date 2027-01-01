@@ -6,6 +6,7 @@ enum {
    TEXT = 2, 
    UTIL = 3,
    FS   = 4,
+   NET  = 5,
 };
 
 enum {
@@ -39,6 +40,12 @@ enum {
     UTIL_REBOOT = 3,
     UTIL_GETTIME = 4,
     UTIL_GETDATE = 5,
+};
+
+enum {
+    NET_DNS_RESOLVE = 1,
+    NET_HTTP_GET = 2,
+    NET_HTTPS_GET = 3,
 };
 
 #endif

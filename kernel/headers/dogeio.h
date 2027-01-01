@@ -1011,4 +1011,13 @@ typedef struct {
 
 extern const network_card_vtable e1000e;
 
+typedef struct {
+    int (*init)(void);
+    int (*resolve)(const char *host, uint8_t ip[4]);
+    int (*get)(const char *host, const char *path, char *out, size_t out_size);
+    int (*https_get)(const char *host, const char *path, char *out, size_t out_size);
+} http_vtable;
+
+extern const http_vtable http;
+
 #endif

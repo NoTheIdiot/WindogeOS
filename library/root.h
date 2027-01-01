@@ -15,6 +15,7 @@ enum {
    TEXT = 2, 
    UTIL = 3,
    FS   = 4,
+   NET  = 5,
 };
 
 enum {
@@ -45,6 +46,12 @@ enum {
     UTIL_SLEEPMS = 1,
     UTIL_SHUTDOWN = 2,
     UTIL_REBOOT = 3,
+};
+
+enum {
+    NET_DNS_RESOLVE = 1,
+    NET_HTTP_GET = 2,
+    NET_HTTPS_GET = 3,
 };
 
 static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
@@ -303,6 +310,44 @@ static inline uint64_t root_fs(uint32_t opcode, ...) {
             break;
         }
 
+        default:
+            break;
+    }
+
+    va_end(args);
+    return ret;
+}
+
+static inline uint64_t root_net(uint32_t opcode, ...) {
+    va_list args;
+    va_start(args, opcode);
+    uint64_t ret = ERR_UNKNOWN_OPCODE;
+
+    switch (opcode) {
+        case NET_DNS_RESOLVE: {
+            char* host = va_arg(args, char*);
+            uint8_t* ip = va_arg(args, uint8_t*);
+            ret = syscall_3(NET, NET_DNS_RESOLVE, (uint64_t)host, (uint64_t)ip);
+            break;
+        }
+        case NET_HTTP_GET: {
+            char* host = va_arg(args, char*);
+            char* path = va_arg(args, char*);
+            char* out = va_arg(args, char*);
+            size_t out_size = va_arg(args, size_t);
+            ret = syscall_6(NET, NET_HTTP_GET, (uint64_t)host, (uint64_t)path,
+                            (uint64_t)out, (uint64_t)out_size, 0);
+            break;
+        }
+        case NET_HTTPS_GET: {
+            char* host = va_arg(args, char*);
+            char* path = va_arg(args, char*);
+            char* out = va_arg(args, char*);
+            size_t out_size = va_arg(args, size_t);
+            ret = syscall_6(NET, NET_HTTPS_GET, (uint64_t)host, (uint64_t)path,
+                            (uint64_t)out, (uint64_t)out_size, 0);
+            break;
+        }
         default:
             break;
     }

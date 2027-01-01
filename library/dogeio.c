@@ -97,6 +97,18 @@ void wait(uint64_t ms) {
     root_util(UTIL_SLEEPMS, ms);
 }
 
+int dns_resolve(char *host, uint8_t ip[4]) {
+    return (int)root_net(NET_DNS_RESOLVE, host, ip);
+}
+
+int http_get(char *host, char *path, char *out, size_t out_size) {
+    return (int)root_net(NET_HTTP_GET, host, path, out, out_size);
+}
+
+int https_get(char *host, char *path, char *out, size_t out_size) {
+    return (int)root_net(NET_HTTPS_GET, host, path, out, out_size);
+}
+
 size_t input(char* prompt, char* buffer, size_t max) {
     return root_text(TEXT_INPUT, prompt, buffer, max);
 }

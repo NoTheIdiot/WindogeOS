@@ -8,6 +8,7 @@
 #include "text.h"
 #include "util.h"
 #include "fs.h"
+#include "net.h"
 
 cpu_data_t bsp_cpu_data = {0};
 uint8_t syscall_stack[65536] __attribute__((aligned(16)));
@@ -55,6 +56,8 @@ uint64_t syscall_handler(syscall_regs_t *regs) {
             return syscall_util(regs);
         case FS:
             return syscall_fs(regs);
+        case NET:
+            return syscall_net(regs);
         default:
             sprintf("[sc] handler: unknown section\n");
             return 0xFF;
