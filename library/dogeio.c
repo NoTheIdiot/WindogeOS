@@ -109,6 +109,22 @@ int https_get(char *host, char *path, char *out, size_t out_size) {
     return (int)root_net(NET_HTTPS_GET, host, path, out, out_size);
 }
 
+int net_init(void) {
+    return (int)root_net(NET_INIT);
+}
+
+int net_status(void) {
+    return (int)root_net(NET_STATUS);
+}
+
+const net_vtable network = {
+    .init = net_init,
+    .status = net_status,
+    .dns = dns_resolve,
+    .http = http_get,
+    .https = https_get,
+};
+
 size_t input(char* prompt, char* buffer, size_t max) {
     return root_text(TEXT_INPUT, prompt, buffer, max);
 }

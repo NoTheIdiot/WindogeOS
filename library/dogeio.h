@@ -12,6 +12,18 @@ void wait(uint64_t ms);
 int dns_resolve(char *host, uint8_t ip[4]);
 int http_get(char *host, char *path, char *out, size_t out_size);
 int https_get(char *host, char *path, char *out, size_t out_size);
+int net_init(void);
+int net_status(void);
+
+typedef struct {
+    int (*init)(void);
+    int (*status)(void);
+    int (*dns)(char *host, uint8_t ip[4]);
+    int (*http)(char *host, char *path, char *out, size_t out_size);
+    int (*https)(char *host, char *path, char *out, size_t out_size);
+} net_vtable;
+
+extern const net_vtable network;
 
 typedef struct {
     int (*read)(char* filename, char* buffer, size_t size);

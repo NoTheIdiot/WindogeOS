@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include "tls13_crypto.h"
 
 #define HTTP_TIMEOUT_MS 5000
 #define HTTP_MAX_RESPONSE 4096
@@ -169,7 +170,7 @@ static int arp_resolve(const uint8_t ip[4], uint8_t mac[6]) {
     }
 
     uint64_t deadline = apic_ticks() + HTTP_TIMEOUT_MS;
-    for (int attempt = 0; attempt < 10; attempt++) {
+    for (int attempt = 0; attempt < 10 && apic_ticks() < deadline; attempt++) {
         if (e1000e.send(packet, sizeof(packet)) < 0) return -1;
 
         while (apic_ticks() < deadline) {
@@ -184,7 +185,7 @@ static int arp_resolve(const uint8_t ip[4], uint8_t mac[6]) {
             for (int i = 0; i < 6; i++) mac[i] = rx_arp->sha[i];
             return 0;
         }
-        deadline = apic_ticks() + HTTP_TIMEOUT_MS;
+        __asm__ volatile("pause");
     }
     return -1;
 }
@@ -480,10 +481,369 @@ static int http_init(void) {
 
 static int https_get(const char *host, const char *path,
                      char *out, size_t out_size) {
-    (void)host;
-    (void)path;
-    (void)out;
-    (void)out_size;
+    if (!host || !host[0] || !path || !out || out_size == 0) return -1;
+    uint8_t server_ip[4];
+    if (resolve_host(host, server_ip) < 0) return -1;
+
+    uint32_t client_seq = 0x20406080u;
+    uint32_t server_seq = 0;
+    if (send_tcp_packet(server_ip, 443, client_seq, 0, 0x02, NULL, 0) < 0) return -1;
+
+    uint64_t deadline = apic_ticks() + HTTP_TIMEOUT_MS;
+    bool connected = false;
+    while (apic_ticks() < deadline && !connected) {
+        uint8_t rx[1518];
+        int len = e1000e.get(rx, sizeof(rx));
+        if (len < (int)(14 + 20 + 20)) continue;
+        eth_header_t *eth = (eth_header_t *)rx;
+        ipv4_header_t *ipv4 = (ipv4_header_t *)(rx + 14);
+        tcp_header_t *tcp = (tcp_header_t *)(rx + 14 + 20);
+        if (ntohs(eth->ether_type) != 0x0800 || ipv4->protocol != 6 ||
+            !ip_equal(ipv4->src, server_ip) ||
+            ntohs(tcp->dst_port) != 49152 || ntohs(tcp->src_port) != 443) continue;
+        if ((tcp->flags & 0x12) == 0x12) {
+            server_seq = htonl(tcp->seq);
+            send_tcp_packet(server_ip, 443, client_seq + 1,
+                            server_seq + 1, 0x10, NULL, 0);
+            connected = true;
+        }
+    }
+    if (!connected) return -1;
+
+    uint8_t private_key[32], public_key[32];
+    uint64_t ticks = apic_ticks();
+    for (int i = 0; i < 32; i++) {
+        private_key[i] = (uint8_t)((ticks >> ((i & 7) * 8)) ^ (0x5a + i));
+    }
+    uint8_t basepoint[32] = {9};
+    x25519(public_key, private_key, basepoint);
+
+    uint8_t client_random[32];
+    for (int i = 0; i < 32; i++) {
+        client_random[i] = (uint8_t)(ticks >> ((i & 7) * 8)) ^ (uint8_t)(0x41+i);
+    }
+
+    uint8_t client_hello[1024];
+    size_t ch = 0;
+    client_hello[ch++] = 1;
+    size_t ch_len_pos = ch;
+    ch += 3;
+    client_hello[ch++] = 0x03; client_hello[ch++] = 0x03;
+    memcpy(client_hello + ch, client_random, 32); ch += 32;
+    client_hello[ch++] = 0;
+    client_hello[ch++] = 0; client_hello[ch++] = 2;
+    client_hello[ch++] = 0x13; client_hello[ch++] = 0x03;
+    client_hello[ch++] = 1; client_hello[ch++] = 0;
+
+    size_t ext_len_pos = ch;
+    ch += 2;
+    client_hello[ch++] = 0; client_hello[ch++] = 0x10;
+    size_t sni_len = 4 + strlen(host);
+    client_hello[ch++] = (uint8_t)(sni_len >> 8); client_hello[ch++] = (uint8_t)sni_len;
+    client_hello[ch++] = (uint8_t)(strlen(host) >> 8); client_hello[ch++] = (uint8_t)strlen(host);
+    client_hello[ch++] = 0;
+    client_hello[ch++] = (uint8_t)strlen(host);
+    memcpy(client_hello + ch, host, strlen(host)); ch += strlen(host);
+
+    client_hello[ch++] = 0; client_hello[ch++] = 43;
+    client_hello[ch++] = 0; client_hello[ch++] = 5;
+    client_hello[ch++] = 2; client_hello[ch++] = 0x03; client_hello[ch++] = 0x04;
+
+    client_hello[ch++] = 0; client_hello[ch++] = 51;
+    client_hello[ch++] = 0; client_hello[ch++] = 36;
+    client_hello[ch++] = 0; client_hello[ch++] = 36;
+    client_hello[ch++] = 0; client_hello[ch++] = 29;
+    client_hello[ch++] = 0; client_hello[ch++] = 32;
+    memcpy(client_hello + ch, public_key, 32); ch += 32;
+
+    client_hello[ch++] = 0; client_hello[ch++] = 13;
+    client_hello[ch++] = 0; client_hello[ch++] = 18;
+    client_hello[ch++] = 0; client_hello[ch++] = 16;
+    client_hello[ch++] = 0x04; client_hello[ch++] = 0x03;
+    client_hello[ch++] = 0x08; client_hello[ch++] = 0x04;
+    client_hello[ch++] = 0x04; client_hello[ch++] = 0x01;
+    client_hello[ch++] = 0x05; client_hello[ch++] = 0x03;
+    client_hello[ch++] = 0x02; client_hello[ch++] = 0x03;
+    client_hello[ch++] = 0x08; client_hello[ch++] = 0x07;
+    client_hello[ch++] = 0x08; client_hello[ch++] = 0x05;
+    client_hello[ch++] = 0x08; client_hello[ch++] = 0x06;
+
+    size_t ext_len = ch - (ext_len_pos + 2);
+    client_hello[ext_len_pos] = (uint8_t)(ext_len >> 8);
+    client_hello[ext_len_pos + 1] = (uint8_t)ext_len;
+    size_t handshake_len = ch - 4;
+    client_hello[ch_len_pos] = (uint8_t)(handshake_len >> 16);
+    client_hello[ch_len_pos + 1] = (uint8_t)(handshake_len >> 8);
+    client_hello[ch_len_pos + 2] = (uint8_t)handshake_len;
+
+    uint8_t tls_record[2048];
+    tls_record[0] = 22; tls_record[1] = 0x03; tls_record[2] = 0x01;
+    tls_record[3] = (uint8_t)(ch >> 8); tls_record[4] = (uint8_t)ch;
+    memcpy(tls_record + 5, client_hello, ch);
+    if (send_tcp_packet(server_ip, 443, client_seq + 1,
+                        server_seq + 1, 0x18,
+                        tls_record, (uint16_t)(ch + 5)) < 0) return -1;
+
+    uint8_t server_share[32], server_random[32];
+    bool got_server_hello = false;
+    uint8_t rx_tls[4096];
+    size_t rx_tls_len = 0;
+    deadline = apic_ticks() + HTTP_TIMEOUT_MS;
+    while (apic_ticks() < deadline && !got_server_hello) {
+        uint8_t rx[1518];
+        int len = e1000e.get(rx, sizeof(rx));
+        if (len < (int)(14 + 20 + 20)) continue;
+        eth_header_t *eth = (eth_header_t *)rx;
+        ipv4_header_t *ipv4 = (ipv4_header_t *)(rx + 14);
+        tcp_header_t *tcp = (tcp_header_t *)(rx + 14 + 20);
+        if (ntohs(eth->ether_type) != 0x0800 || ipv4->protocol != 6 ||
+            !ip_equal(ipv4->src, server_ip) ||
+            ntohs(tcp->dst_port) != 49152 || ntohs(tcp->src_port) != 443) continue;
+        uint8_t ihl = (uint8_t)((ipv4->version_ihl & 0x0f) * 4);
+        uint8_t tcp_len_bytes = (uint8_t)((tcp->data_offset >> 4) * 4);
+        int payload_len = len - 14 - ihl - tcp_len_bytes;
+        if (payload_len > 0) {
+            uint8_t *payload = rx + 14 + ihl + tcp_len_bytes;
+            if (rx_tls_len + (size_t)payload_len <= sizeof(rx_tls)) {
+                memcpy(rx_tls + rx_tls_len, payload, (size_t)payload_len);
+                rx_tls_len += (size_t)payload_len;
+            }
+            uint32_t segment_seq = htonl(tcp->seq);
+            send_tcp_packet(server_ip, 443, client_seq + 1,
+                            segment_seq + (uint32_t)payload_len, 0x10, NULL, 0);
+        }
+        if (rx_tls_len < 5) continue;
+        uint16_t record_len = (uint16_t)((rx_tls[3] << 8) | rx_tls[4]);
+        if (rx_tls_len < 5 + (size_t)record_len) continue;
+        uint8_t *handshake = rx_tls + 5;
+        if (rx_tls[0] == 22 && handshake[0] == 2) {
+            size_t hs_len = ((size_t)handshake[1] << 16) |
+                            ((size_t)handshake[2] << 8) | handshake[3];
+            size_t p = 4;
+            p += 2 + 32;
+            if (p >= rx_tls_len) continue;
+            memcpy(server_random, handshake + p - 32, 32);
+            p += handshake[p] + 1;
+            p += 2 + 1;
+            while (p + 4 <= 5 + hs_len) {
+                uint16_t ext_type = (uint16_t)((handshake[p] << 8) | handshake[p + 1]);
+                uint16_t ext_len = (uint16_t)((handshake[p + 2] << 8) | handshake[p + 3]);
+                p += 4;
+                if (ext_type == 51 && ext_len >= 36) {
+                    p += 2;
+                    uint16_t group = (uint16_t)((handshake[p] << 8) | handshake[p + 1]);
+                    p += 2;
+                    uint16_t share_len = (uint16_t)((handshake[p] << 8) | handshake[p + 1]);
+                    p += 2;
+                    if (group == 29 && share_len == 32) {
+                        memcpy(server_share, handshake + p, 32);
+                        got_server_hello = true;
+                    }
+                }
+                p += ext_len;
+            }
+        }
+    }
+    if (!got_server_hello) return -1;
+
+    uint8_t shared[32];
+    x25519(shared, private_key, server_share);
+
+    uint8_t zero32[32]={0}, early[32], derived[32], handshake_secret[32];
+    hkdf_extract_sha256(zero32, zero32, early);
+    hkdf_expand_label_sha256(early, "derived", zero32, 32, derived, 32);
+    hkdf_extract_sha256(derived, shared, handshake_secret);
+
+    uint8_t empty_hash[32]={0};
+    sha256_ctx_t ctx;
+    sha256_init(&ctx);
+    sha256_update(&ctx, client_hello, ch);
+    sha256_update(&ctx, rx_tls + 5, 5 + ((size_t)rx_tls[3] << 8) + rx_tls[4] - 5);
+    sha256_final(&ctx, empty_hash);
+
+    uint8_t server_hs_secret[32], client_hs_secret[32];
+    hkdf_expand_label_sha256(handshake_secret, "s hs traffic",
+                             empty_hash, 32, server_hs_secret, 32);
+    hkdf_expand_label_sha256(handshake_secret, "c hs traffic",
+                             empty_hash, 32, client_hs_secret, 32);
+    uint8_t server_key[32], server_iv[12];
+    hkdf_expand_label_sha256(server_hs_secret, "key", zero32, 0, server_key, 32);
+    hkdf_expand_label_sha256(server_hs_secret, "iv", zero32, 0, server_iv, 12);
+    (void)server_random;
+
+    sha256_ctx_t transcript;
+    sha256_init(&transcript);
+    sha256_update(&transcript, client_hello, ch);
+    size_t server_hello_record_len = 5 + (size_t)((rx_tls[3] << 8) | rx_tls[4]);
+    sha256_update(&transcript, rx_tls + 5,
+                  server_hello_record_len > 5 ? server_hello_record_len - 5 : 0);
+
+    uint8_t server_finished_key[32];
+    hkdf_expand_label_sha256(server_hs_secret, "finished", zero32, 0,
+                             server_finished_key, 32);
+
+    bool got_finished = false;
+    uint8_t server_transcript_hash[32];
+    size_t record_pos = server_hello_record_len;
+    uint64_t server_record_seq = 0;
+    deadline = apic_ticks() + HTTP_TIMEOUT_MS;
+    while (apic_ticks() < deadline && !got_finished) {
+        while (record_pos + 5 <= rx_tls_len) {
+            uint16_t record_len = (uint16_t)((rx_tls[record_pos + 3] << 8) |
+                                              rx_tls[record_pos + 4]);
+            if (record_pos + 5 + record_len > rx_tls_len) break;
+            if (rx_tls[record_pos] == 23 && record_len >= 16) {
+                uint8_t nonce[12];
+                memcpy(nonce, server_iv, 12);
+                for (int i = 0; i < 8; i++) {
+                    nonce[11-i] ^= (uint8_t)(server_record_seq >> (i*8));
+                }
+                uint8_t aad[5];
+                memcpy(aad, rx_tls + record_pos, 5);
+                uint8_t cipher[4096], plain[4096];
+                size_t cipher_len = record_len - 16;
+                memcpy(cipher, rx_tls + record_pos + 5, cipher_len);
+                if (chacha20_poly1305_decrypt(server_key, nonce, aad, 5,
+                                              cipher, cipher_len,
+                                              cipher + cipher_len, plain) == 0) {
+                    size_t plain_len = cipher_len;
+                    size_t p = 0;
+                    while (p + 4 <= plain_len) {
+                        uint8_t type = plain[p];
+                        size_t len = ((size_t)plain[p + 1] << 16) |
+                                     ((size_t)plain[p + 2] << 8) | plain[p + 3];
+                        if (p + 4 + len > plain_len) break;
+                        if (type == 20 && len == 32) {
+                            sha256_final(&transcript, server_transcript_hash);
+                            uint8_t verify[32];
+                            hmac_sha256(server_finished_key, 32,
+                                        server_transcript_hash, 32, verify);
+                            if (memcmp(plain + p + 4, verify, 32) != 0) {
+                                return -1;
+                            }
+                            sha256_init(&transcript);
+                            sha256_update(&transcript, client_hello, ch);
+                            sha256_update(&transcript, rx_tls + 5,
+                                          server_hello_record_len > 5 ? server_hello_record_len - 5 : 0);
+                            sha256_update(&transcript, plain, p);
+                            sha256_update(&transcript, plain + p, len + 4);
+                            got_finished = true;
+                        } else if (type == 20) {
+                            return -1;
+                        } else if (type != 23) {
+                            sha256_update(&transcript, plain + p, len + 4);
+                        }
+                        p += 4 + len;
+                    }
+                }
+                server_record_seq++;
+            }
+            record_pos += 5 + record_len;
+        }
+        if (got_finished) break;
+
+        uint8_t rx[1518];
+        int len = e1000e.get(rx, sizeof(rx));
+        if (len < (int)(14 + 20 + 20)) continue;
+        eth_header_t *eth = (eth_header_t *)rx;
+        ipv4_header_t *ipv4 = (ipv4_header_t *)(rx + 14);
+        tcp_header_t *tcp = (tcp_header_t *)(rx + 14 + 20);
+        if (ntohs(eth->ether_type) != 0x0800 || ipv4->protocol != 6 ||
+            !ip_equal(ipv4->src, server_ip) ||
+            ntohs(tcp->dst_port) != 49152 || ntohs(tcp->src_port) != 443) continue;
+        uint8_t ihl = (uint8_t)((ipv4->version_ihl & 0x0f) * 4);
+        uint8_t tcp_len_bytes = (uint8_t)((tcp->data_offset >> 4) * 4);
+        int payload_len = len - 14 - ihl - tcp_len_bytes;
+        if (payload_len > 0) {
+            uint8_t *payload = rx + 14 + ihl + tcp_len_bytes;
+            if (rx_tls_len + (size_t)payload_len <= sizeof(rx_tls)) {
+                memcpy(rx_tls + rx_tls_len, payload, (size_t)payload_len);
+                rx_tls_len += (size_t)payload_len;
+            }
+            uint32_t segment_seq = htonl(tcp->seq);
+            send_tcp_packet(server_ip, 443, client_seq + 1,
+                            segment_seq + (uint32_t)payload_len, 0x10, NULL, 0);
+        }
+    }
+    if (!got_finished) return -1;
+
+    uint8_t client_finished_key[32];
+    hkdf_expand_label_sha256(client_hs_secret, "finished", zero32, 0,
+                             client_finished_key, 32);
+
+    sha256_final(&transcript, server_transcript_hash);
+    uint8_t client_verify[32];
+    hmac_sha256(client_finished_key, 32, server_transcript_hash, 32, client_verify);
+
+    uint8_t finished[37];
+    finished[0]=20; finished[1]=0; finished[2]=0; finished[3]=32;
+    memcpy(finished+4,client_verify,32);
+    uint8_t client_key[32], client_iv[12];
+    hkdf_expand_label_sha256(client_hs_secret, "key", zero32, 0, client_key, 32);
+    hkdf_expand_label_sha256(client_hs_secret, "iv", zero32, 0, client_iv, 12);
+    uint8_t finished_cipher[64], finished_tag[16], finished_nonce[12];
+    memcpy(finished_nonce,client_iv,12);
+    uint8_t finished_aad[5]={23,0x03,0x03,0,0};
+    size_t finished_plain_len=37;
+    finished[36]=22;
+    chacha20_poly1305_encrypt(client_key,finished_nonce,finished_aad,5,
+                              finished,finished_plain_len,
+                              finished_cipher,finished_tag);
+    uint16_t finished_record_len=(uint16_t)(finished_plain_len+16);
+    finished_aad[3]=(uint8_t)(finished_record_len>>8);
+    finished_aad[4]=(uint8_t)finished_record_len;
+    uint8_t finished_record[128];
+    finished_record[0]=23; finished_record[1]=0x03; finished_record[2]=0x03;
+    finished_record[3]=finished_aad[3]; finished_record[4]=finished_aad[4];
+    memcpy(finished_record+5,finished_cipher,finished_plain_len);
+    memcpy(finished_record+5+finished_plain_len,finished_tag,16);
+    send_tcp_packet(server_ip,443,client_seq+1+0,
+                    server_seq+1,0x18,finished_record,
+                    (uint16_t)(5+finished_plain_len+16));
+
+    /* Derive application secrets and send an HTTP/1.1 GET record. */
+    uint8_t derived_master[32], master[32];
+    uint8_t empty_hash2[32];
+    sha256_ctx_t appctx;
+    sha256_init(&appctx);
+    sha256_update(&appctx,finished,36);
+    sha256_final(&appctx,empty_hash2);
+    hkdf_expand_label_sha256(handshake_secret,"derived",empty_hash2,32,derived_master,32);
+    hkdf_extract_sha256(derived_master,zero32,master);
+    uint8_t client_app[32], server_app[32];
+    hkdf_expand_label_sha256(master,"c ap traffic",empty_hash2,32,client_app,32);
+    hkdf_expand_label_sha256(master,"s ap traffic",empty_hash2,32,server_app,32);
+    (void)server_app;
+
+    char request[512];
+    size_t request_len=0;
+    static const char http_get[]="GET ";
+    static const char http_host[]=" HTTP/1.1\r\nHost: ";
+    static const char http_end[]="\r\nConnection: close\r\n\r\n";
+    for(size_t i=0;http_get[i];i++) request[request_len++]=http_get[i];
+    for(const char *p=path;*p;p++) request[request_len++]=*p;
+    for(size_t i=0;http_host[i];i++) request[request_len++]=http_host[i];
+    for(const char *p=host;*p;p++) request[request_len++]=*p;
+    for(size_t i=0;http_end[i];i++) request[request_len++]=http_end[i];
+    request[request_len++]=23;
+    request[request_len]='\0';
+
+    uint8_t app_key[32],app_iv[12];
+    hkdf_expand_label_sha256(client_app,"key",zero32,0,app_key,32);
+    hkdf_expand_label_sha256(client_app,"iv",zero32,0,app_iv,12);
+    uint8_t app_nonce[12]; memcpy(app_nonce,app_iv,12);
+    uint8_t app_cipher[1024],app_tag[16];
+    chacha20_poly1305_encrypt(app_key,app_nonce,finished_aad,5,
+                              (uint8_t *)request,request_len,
+                              app_cipher,app_tag);
+    uint16_t app_len=(uint16_t)(request_len+16);
+    uint8_t app_record[1280];
+    app_record[0]=23;app_record[1]=0x03;app_record[2]=0x03;
+    app_record[3]=(uint8_t)(app_len>>8);app_record[4]=(uint8_t)app_len;
+    memcpy(app_record+5,app_cipher,request_len);
+    memcpy(app_record+5+request_len,app_tag,16);
+    send_tcp_packet(server_ip,443,client_seq+1+(uint32_t)(finished_plain_len+16),
+                    server_seq+1,0x18,app_record,(uint16_t)(5+request_len+16));
     return -2;
 }
 

@@ -46,6 +46,8 @@ enum {
     NET_DNS_RESOLVE = 1,
     NET_HTTP_GET = 2,
     NET_HTTPS_GET = 3,
+    NET_INIT = 4,
+    NET_STATUS = 5,
 };
 
 #endif

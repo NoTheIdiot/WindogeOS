@@ -76,6 +76,15 @@ static inline uint64_t syscall_net(syscall_regs_t *regs) {
             return (uint64_t)rc;
         }
 
+        case NET_INIT: {
+            if (http.init() < 0) return (uint64_t)-1;
+            return 0;
+        }
+
+        case NET_STATUS: {
+            return http.init() < 0 ? (uint64_t)-1 : 0;
+        }
+
         default:
             return (uint64_t)-2;
     }

@@ -52,6 +52,8 @@ enum {
     NET_DNS_RESOLVE = 1,
     NET_HTTP_GET = 2,
     NET_HTTPS_GET = 3,
+    NET_INIT = 4,
+    NET_STATUS = 5,
 };
 
 static inline uint64_t syscall_7(uint64_t num, uint64_t arg1, uint64_t arg2,
@@ -346,6 +348,14 @@ static inline uint64_t root_net(uint32_t opcode, ...) {
             size_t out_size = va_arg(args, size_t);
             ret = syscall_6(NET, NET_HTTPS_GET, (uint64_t)host, (uint64_t)path,
                             (uint64_t)out, (uint64_t)out_size, 0);
+            break;
+        }
+        case NET_INIT: {
+            ret = syscall_1(NET, NET_INIT);
+            break;
+        }
+        case NET_STATUS: {
+            ret = syscall_1(NET, NET_STATUS);
             break;
         }
         default:

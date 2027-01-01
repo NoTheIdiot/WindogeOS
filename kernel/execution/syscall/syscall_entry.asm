@@ -134,8 +134,15 @@ syscall_exit_to_launcher:
     mov ecx, MSR_IA32_GS_BASE
     wrmsr
 
-    xor eax, eax
-    xor edx, edx
+    lea rax, [rel bsp_cpu_data]
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, MSR_IA32_GS_BASE
+    wrmsr
+
+    lea rax, [rel bsp_cpu_data]
+    mov rdx, rax
+    shr rdx, 32
     mov ecx, MSR_IA32_KERNEL_GS_BASE
     wrmsr
 
