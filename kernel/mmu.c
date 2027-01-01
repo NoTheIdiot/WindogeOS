@@ -32,6 +32,7 @@ uintptr_t kernel_pml4_phys = 0;
 uintptr_t current_pml4_phys = 0;
 static bool pmm_initialized = false;
 
+// check if the hhdm even exists
 static inline uint64_t active_hhdm(void) {
     if (hhdm_offset) return hhdm_offset;
     if (hhdm_request.response) return hhdm_request.response->offset;
@@ -79,10 +80,12 @@ void page_zero(uint8_t *virt) {
     mem_zero(virt, PAGE_SIZE);
 }
 
+// pop a page from the free page stack
 uint64_t page_allocate(void) {
     uint64_t hhdm = active_hhdm();
     if (!hhdm) return 0;
 
+    // is there a free node
     if (free_head) {
         free_t *node = free_head;
         free_head = node->next;
@@ -93,8 +96,10 @@ uint64_t page_allocate(void) {
         return phys;
     }
 
+    // yep, page allocated
     if (pmm_initialized) return 0;
 
+    // nope, use limine instead for now
     static bool warned = false;
     if (!warned) {
         sprintf("\033[93m[PMM]\033[0m not inited yet, using limine bump fallback\n");
@@ -184,6 +189,7 @@ static uint64_t *get_or_alloc_table(uint64_t *table, size_t idx, uint64_t parent
     return (uint64_t *)(uintptr_t)((table[idx] & PAGE_ADDRESS_MASK) + hhdm);
 }
 
+// map a page on a set pml4 (page table)
 bool page_map_pml4(uintptr_t pml4_phys, uintptr_t virt, uintptr_t phys, uint64_t flags) {
     uint64_t hhdm = active_hhdm();
     if (!pml4_phys || !hhdm) return false;
@@ -211,19 +217,23 @@ bool page_map_pml4(uintptr_t pml4_phys, uintptr_t virt, uintptr_t phys, uint64_t
     return true;
 }
 
+// map a page in the current pml4
 bool page_map(uintptr_t virt, uintptr_t phys, uint64_t flags) {
     uintptr_t target = kernel_pml4_phys ? kernel_pml4_phys : get_cr3();
     return page_map_pml4(target, virt, phys, flags);
 }
 
+// map a mmio page 
 void *page_map_mmio(uint64_t phys_addr, size_t size) {
     uint64_t hhdm = active_hhdm();
     if (!hhdm || size == 0) return NULL;
 
+    // get the target pml4, start and end into 4096 blocks
     uintptr_t target_pml4 = kernel_pml4_phys ? kernel_pml4_phys : get_cr3();
     uint64_t start = ALIGN_DOWN(phys_addr, PAGE_SIZE);
     uint64_t end = ALIGN_UP(phys_addr + size, PAGE_SIZE);
 
+    // map them until you are done
     for (uint64_t p = start; p < end; p += PAGE_SIZE) {
         uint64_t v = p + hhdm;
         if (!page_map_pml4(target_pml4, v, p, PAGE_PRESENT | PAGE_WRITABLE | PAGE_PWT | PAGE_PCD)) {
@@ -239,6 +249,7 @@ void init_vmm(void) {
     kernel_pml4_phys = page_allocate();
     ASSERT(kernel_pml4_phys != 0);
 
+    // reset pml4
     uint64_t *new_pml4 = (uint64_t *)phys_to_virt(kernel_pml4_phys);
     uint64_t *old_pml4 = (uint64_t *)phys_to_virt(old_cr3);
 
@@ -250,6 +261,7 @@ void init_vmm(void) {
             (unsigned long long)(kernel_pml4_phys & PAGE_ADDRESS_MASK));
 }
 
+// create a bew pml4 (page table)
 uintptr_t page_create_table(void) {
     uintptr_t pml4_phys = page_allocate();
     if (!pml4_phys) return 0;
@@ -258,14 +270,16 @@ uintptr_t page_create_table(void) {
     uint64_t *kern_pml4 = (uint64_t *)phys_to_virt(kernel_pml4_phys);
 
     mem_copy(&new_pml4[256], &kern_pml4[256], 256 * sizeof(uint64_t));
+    // return the address of the new pml4
     return pml4_phys;
 }
 
-
+// init both pmm and vmm
 void init_memory(void) {
     struct limine_memmap_response *memmap = memmap_request.response;
     struct limine_hhdm_response *hhdm = hhdm_request.response;
 
+    // throw an error if memmap or hhdm doesnt exist
     ASSERT(memmap != NULL && hhdm != NULL);
 
     hhdm_offset = hhdm->offset;
