@@ -63,6 +63,7 @@ int scheduler_getpid(void) {
     return current_proc ? current_proc->pid : 0;
 }
 
+// tick and switch to another process running
 scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame) {
     if (!current_proc || current_proc->next == current_proc) {
         return frame;
@@ -74,12 +75,11 @@ scheduler_frame_t* scheduler_tick(scheduler_frame_t* frame) {
     int from_pid = current_proc->pid;
     current_proc->frame = *frame;
     current_proc = current_proc->next;
-    sprintf("\033[96m[SCHED] timer switch pid=%d -> pid=%d\033[0m\n",
-            from_pid, current_proc->pid);
     set_cr3(current_proc->pml4);
     return &current_proc->frame;
 }
 
+// wait for another process
 void scheduler_yield(void) {
     if (run_queue && current_proc && current_proc->next != current_proc) {
         current_proc = current_proc->next;
@@ -98,14 +98,19 @@ process_t* scheduler_yield_to_next(void) {
     return current_proc;
 }
 
+// exit the current process
 process_t* scheduler_exit_current(int exit_code) {
+    // is there isn't a current process, return NULL
     if (!current_proc) {
         return NULL;
     }
 
+    // give back the exit code and stop the active bit
     current_proc->exit_code = exit_code;
     current_proc->active = false;
 
+    // give back the process to the parent
+    // if there is no parent process, then just exit to kernel and return NULL
     process_t* victim = current_proc;
     if (victim->next == victim) {
         run_queue = NULL;
@@ -125,6 +130,7 @@ process_t* scheduler_exit_current(int exit_code) {
     return current_proc;
 }
 
+// SNAP THE STATE BITCH
 void scheduler_snapshot(process_t **queue_out, process_t **current_out) {
     if (queue_out) *queue_out = run_queue;
     if (current_out) *current_out = current_proc;
@@ -135,6 +141,7 @@ void scheduler_clear_for_direct_run(void) {
     current_proc = NULL;
 }
 
+// restore back the current process
 void scheduler_restore(process_t *queue, process_t *current) {
     run_queue = queue;
     current_proc = current;

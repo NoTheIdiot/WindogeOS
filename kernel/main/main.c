@@ -288,6 +288,7 @@ static void enable_sse2(void) {
     __asm__ volatile ("ldmxcsr %0" :: "m"(mxcsr) : "memory");
 }
 
+// init nvme
 void init_nvme_subsystem(void)
 {
     for (uint16_t bus = 0; bus < 256; bus++) {
@@ -311,12 +312,16 @@ void init_nvme_subsystem(void)
 
 extern ext2_fs_t boot_drive;
 
+// mount the root file system.
+// it's mostly praying it mounts the first time implementing this
 int init_filesystem(uint8_t drive_id) {
+    // if mount fails
     if (ext2.auto_mount(&boot_drive, drive_id) < 0) {
         sprintf("\033[91m[fs] failed to auto-mount ext2 on drive %u\033[0m\n", drive_id);
         return -1;
     }
 
+    // yipeeee
     sprintf("\033[92m[fs] mounted %s at LBA %llu (block_size=%u)\033[0m\n",
            ext2.name,
            (unsigned long long)boot_drive.part_lba,
@@ -324,6 +329,7 @@ int init_filesystem(uint8_t drive_id) {
     return 0;
 }
 
+// why do i have this function?
 int test_e1000e(void) {
     int fails = 0;
 
@@ -364,7 +370,8 @@ int test_e1000e(void) {
     return fails;
 }
 
-
+// i have added alot of bugs in v0.5, they are so hidden,
+// that i dont know most of them.
 void kernel_main(void) {
     enable_sse2();
     sprintf("=======================================================\n\

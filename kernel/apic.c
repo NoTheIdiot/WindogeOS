@@ -198,12 +198,8 @@ bool init_apic_timer(uint8_t vector, uint32_t ms) {
     return true;
 }
 
-void apic_record_tick(void) {
-    ticks += g_timer_period_ms;
-}
-
 void apic_tick(void) {
-    apic_record_tick();
+    ticks += g_timer_period_ms;
     nvme.tick_ms();
     apic_eoi();
 }

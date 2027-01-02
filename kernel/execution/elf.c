@@ -6,6 +6,8 @@
 #include <io.h>
 #include "scheduler.h"
 
+// bunch of schedular functions that i do not know how they work until i check them
+// which is never
 extern void __attribute__((noreturn)) isr_resume_frame(void* frame);
 extern void scheduler_snapshot(process_t **queue_out, process_t **current_out);
 extern void scheduler_clear_for_direct_run(void);

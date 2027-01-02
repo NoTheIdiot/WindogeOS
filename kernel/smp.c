@@ -2,8 +2,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <limine.h>
+#include <io.h>
 #include <dogeio.h>
 
+// i think there is a better idea for doing these...
+// but i dont know them
 #if !defined(LIMINE_MP_REQUEST) && !defined(LIMINE_SMP_REQUEST)
 #define LIMINE_SMP_REQUEST { 0xc7b1dd30df4c8b88ULL, 0x0a82e883a194f07bULL, 0x95a67b819a1b857eULL, 0xa0b61b723b6a73e0ULL }
 
@@ -35,6 +38,7 @@ struct limine_smp_request {
 #define MAX_CPUS 256
 #endif
 
+// apic addresses and ids so smp can switch with it
 #define LAPIC_DEFAULT_PHYS 0xFEE00000ULL
 #define LAPIC_REG_ID       0x020U
 #define LAPIC_REG_ICR_LO   0x300U
@@ -46,6 +50,7 @@ struct limine_smp_request {
 #define ICR_TRIG_EDGE      0x00000000U
 #define ICR_STATUS_PENDING (1U << 12)
 
+// define the smp information if it isn't defined
 #if defined(LIMINE_MP_REQUEST)
 typedef struct limine_mp_info smp_info_t;
 typedef struct limine_mp_response smp_resp_t;
@@ -58,6 +63,8 @@ typedef struct limine_smp_request smp_req_t;
 #define SMP_REQ_ID LIMINE_SMP_REQUEST
 #endif
 
+// i wonder if i can support more cpus above 256
+// is it risky? yeah. Is it worth it? probably not
 static cpu_local_t  g_cpus[MAX_CPUS];
 static uint32_t     g_cpu_count = 1;
 static uint32_t     g_bsp_cpu_index = 0;
@@ -65,6 +72,7 @@ static bool         g_smp_initialized = false;
 static spinlock_t   g_log_lock = { 0 };
 static volatile uint8_t *g_lapic_mmio = NULL;
 
+// i wonder if this should be moved to main
 __attribute__((used, section(".limine_requests")))
 static volatile smp_req_t g_smp_request = {
     .id = SMP_REQ_ID,
@@ -73,26 +81,19 @@ static volatile smp_req_t g_smp_request = {
     .flags = 0
 };
 
+// sleepy cpus....
 static inline void cpu_relax(void) {
     __asm__ volatile("pause" ::: "memory");
 }
 
+// PANIC PANIC PANIC
 static inline void cpu_halt_forever(void) {
     for (;;) {
         __asm__ volatile("cli; hlt" ::: "memory");
     }
 }
 
-static inline uintptr_t read_cr3(void) {
-    uintptr_t cr3 = 0;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    return cr3 & PAGE_ADDRESS_MASK;
-}
-
-static inline void write_cr3(uintptr_t pml4_phys) {
-    __asm__ volatile("mov %0, %%cr3" : : "r"(pml4_phys & PAGE_ADDRESS_MASK) : "memory");
-}
-
+// lock the core from doing anything
 void spin_lock(spinlock_t *lock) {
     for (;;) {
         while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED) != 0) {
@@ -104,10 +105,12 @@ void spin_lock(spinlock_t *lock) {
     }
 }
 
+// unlock it
 void spin_unlock(spinlock_t *lock) {
     __atomic_store_n(&lock->locked, 0U, __ATOMIC_RELEASE);
 }
 
+// use this function to pray that apic mmio is mapped
 static volatile uint8_t *ensure_lapic_mmio(void) {
     if (!g_lapic_mmio) {
         void *mapped = page_map_mmio(LAPIC_DEFAULT_PHYS, PAGE_SIZE);
@@ -167,6 +170,8 @@ static uint32_t read_current_lapic_id(void) {
     return ebx >> 24;
 }
 
+// get the mount of cpus present
+// i should make this a syscall and userland function
 uint32_t smp_cpu_count(void) {
     return g_cpu_count;
 }
@@ -181,6 +186,7 @@ uint32_t smp_current_cpu_index(void) {
     return g_bsp_cpu_index;
 }
 
+// what core are we on
 cpu_local_t *smp_current_cpu(void) {
     return &g_cpus[smp_current_cpu_index()];
 }
@@ -215,6 +221,7 @@ static void ap_entry(smp_info_t *info) {
     cpu_halt_forever();
 }
 
+// start multicore
 void init_smp(void) {
     if (g_smp_initialized) {
         return;

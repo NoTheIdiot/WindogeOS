@@ -8,6 +8,7 @@ extern void* phys_to_virt(uintptr_t phys);
 #define PAGE_SIZE 4096ULL
 #define ALIGN16(x) (((x) + 15ULL) & ~15ULL)
 
+// a block of memory in the heap, aligned 16 because stupid cpu
 typedef struct heap_block {
     size_t size;
     bool is_free;
